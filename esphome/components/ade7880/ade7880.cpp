@@ -17,6 +17,9 @@ namespace esphome::ade7880 {
 
 ESPHOME_LOG_TAG(TAG, "ade7880");
 
+static constexpr float ENERGY_LSB_PER_UNIT = 14400.0f;
+static constexpr float PERIOD_CLOCK_HZ = 256000.0f;
+
 void IRAM_ATTR ADE7880Store::gpio_intr(ADE7880Store *arg) { arg->reset_done = true; }
 
 void ADE7880::setup() {
@@ -95,7 +98,7 @@ void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register) 
   // The ADE7880 has no separate forward/reverse active energy accumulators. The xWATTHR registers
   // accumulate signed energy since the last read (positive = imported/forward, negative = exported/
   // reverse), so split the value by sign into the forward and reverse running totals.
-  float val = this->read_s32_register16_(a_register) / 14400.0f;
+  float val = this->read_s32_register16_(a_register) / ENERGY_LSB_PER_UNIT;
   if (val >= 0.0f) {
     if (channel->forward_active_energy != nullptr) {
       channel->forward_active_energy->publish_state(channel->forward_active_energy_total += val);
@@ -104,6 +107,31 @@ void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register) 
     if (channel->reverse_active_energy != nullptr) {
       channel->reverse_active_energy->publish_state(channel->reverse_active_energy_total -= val);
     }
+  }
+}
+
+void ADE7880::update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs) {
+  this->update_sensor_from_s24zp_register16_(channel->reactive_power, regs.var, [](float val) { return val / 100.0f; });
+
+  if (channel->frequency != nullptr) {
+    // The period register counts in units of 1/256000 s, minus one
+    channel->frequency->publish_state(PERIOD_CLOCK_HZ / (this->read_u16_register16_(regs.period) + 1.0f));
+  }
+
+  if (channel->voltage_current_angle != nullptr) {
+    // The angle register counts in units of 1/256000 s; convert to degrees at the configured line frequency
+    float angle = this->read_u16_register16_(regs.angle) * 360.0f * this->frequency_ / PERIOD_CLOCK_HZ;
+    channel->voltage_current_angle->publish_state(angle);
+  }
+
+  // Energy registers are signed and reset when read, like the active energy ones
+  if (channel->apparent_energy != nullptr) {
+    channel->apparent_energy_total += this->read_s32_register16_(regs.vahr) / ENERGY_LSB_PER_UNIT;
+    channel->apparent_energy->publish_state(channel->apparent_energy_total);
+  }
+  if (channel->reactive_energy != nullptr) {
+    channel->reactive_energy_total += this->read_s32_register16_(regs.varhr) / ENERGY_LSB_PER_UNIT;
+    channel->reactive_energy->publish_state(channel->reactive_energy_total);
   }
 }
 
@@ -128,6 +156,7 @@ void ADE7880::update() {
     this->update_sensor_from_s16_register16_(chan->power_factor, APF,
                                              [](float val) { return std::abs(val / -327.68f); });
     this->update_active_energy_(chan, AWATTHR);
+    this->update_phase_extras_(chan, {AFVAR, AVAHR, AFVARHR, APERIOD, ANGLE0});
   }
 
   if (this->channel_b_ != nullptr) {
@@ -139,6 +168,7 @@ void ADE7880::update() {
     this->update_sensor_from_s16_register16_(chan->power_factor, BPF,
                                              [](float val) { return std::abs(val / -327.68f); });
     this->update_active_energy_(chan, BWATTHR);
+    this->update_phase_extras_(chan, {BFVAR, BVAHR, BFVARHR, BPERIOD, ANGLE1});
   }
 
   if (this->channel_c_ != nullptr) {
@@ -150,6 +180,7 @@ void ADE7880::update() {
     this->update_sensor_from_s16_register16_(chan->power_factor, CPF,
                                              [](float val) { return std::abs(val / -327.68f); });
     this->update_active_energy_(chan, CWATTHR);
+    this->update_phase_extras_(chan, {CFVAR, CVAHR, CFVARHR, CPERIOD, ANGLE2});
   }
 
   ESP_LOGD(TAG, "update took %" PRIu32 " ms", millis() - start);
@@ -173,6 +204,11 @@ void ADE7880::dump_config() {
     LOG_SENSOR("    ", "Power Factor", this->channel_a_->power_factor);
     LOG_SENSOR("    ", "Forward Active Energy", this->channel_a_->forward_active_energy);
     LOG_SENSOR("    ", "Reverse Active Energy", this->channel_a_->reverse_active_energy);
+    LOG_SENSOR("    ", "Reactive Power", this->channel_a_->reactive_power);
+    LOG_SENSOR("    ", "Frequency", this->channel_a_->frequency);
+    LOG_SENSOR("    ", "Voltage Current Angle", this->channel_a_->voltage_current_angle);
+    LOG_SENSOR("    ", "Apparent Energy", this->channel_a_->apparent_energy);
+    LOG_SENSOR("    ", "Reactive Energy", this->channel_a_->reactive_energy);
     ESP_LOGCONFIG(TAG,
                   "    Calibration:\n"
                   "     Current: %" PRId32 "\n"
@@ -192,6 +228,11 @@ void ADE7880::dump_config() {
     LOG_SENSOR("    ", "Power Factor", this->channel_b_->power_factor);
     LOG_SENSOR("    ", "Forward Active Energy", this->channel_b_->forward_active_energy);
     LOG_SENSOR("    ", "Reverse Active Energy", this->channel_b_->reverse_active_energy);
+    LOG_SENSOR("    ", "Reactive Power", this->channel_b_->reactive_power);
+    LOG_SENSOR("    ", "Frequency", this->channel_b_->frequency);
+    LOG_SENSOR("    ", "Voltage Current Angle", this->channel_b_->voltage_current_angle);
+    LOG_SENSOR("    ", "Apparent Energy", this->channel_b_->apparent_energy);
+    LOG_SENSOR("    ", "Reactive Energy", this->channel_b_->reactive_energy);
     ESP_LOGCONFIG(TAG,
                   "    Calibration:\n"
                   "     Current: %" PRId32 "\n"
@@ -211,6 +252,11 @@ void ADE7880::dump_config() {
     LOG_SENSOR("    ", "Power Factor", this->channel_c_->power_factor);
     LOG_SENSOR("    ", "Forward Active Energy", this->channel_c_->forward_active_energy);
     LOG_SENSOR("    ", "Reverse Active Energy", this->channel_c_->reverse_active_energy);
+    LOG_SENSOR("    ", "Reactive Power", this->channel_c_->reactive_power);
+    LOG_SENSOR("    ", "Frequency", this->channel_c_->frequency);
+    LOG_SENSOR("    ", "Voltage Current Angle", this->channel_c_->voltage_current_angle);
+    LOG_SENSOR("    ", "Apparent Energy", this->channel_c_->apparent_energy);
+    LOG_SENSOR("    ", "Reactive Energy", this->channel_c_->reactive_energy);
     ESP_LOGCONFIG(TAG,
                   "    Calibration:\n"
                   "     Current: %" PRId32 "\n"

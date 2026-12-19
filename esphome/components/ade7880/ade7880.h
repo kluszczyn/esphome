@@ -33,6 +33,11 @@ struct PowerChannel {
   void set_active_power(sensor::Sensor *sens) { this->active_power = sens; }
   void set_apparent_power(sensor::Sensor *sens) { this->apparent_power = sens; }
   void set_power_factor(sensor::Sensor *sens) { this->power_factor = sens; }
+  void set_reactive_power(sensor::Sensor *sens) { this->reactive_power = sens; }
+  void set_frequency(sensor::Sensor *sens) { this->frequency = sens; }
+  void set_voltage_current_angle(sensor::Sensor *sens) { this->voltage_current_angle = sens; }
+  void set_apparent_energy(sensor::Sensor *sens) { this->apparent_energy = sens; }
+  void set_reactive_energy(sensor::Sensor *sens) { this->reactive_energy = sens; }
   void set_forward_active_energy(sensor::Sensor *sens) { this->forward_active_energy = sens; }
   void set_reverse_active_energy(sensor::Sensor *sens) { this->reverse_active_energy = sens; }
 
@@ -46,6 +51,11 @@ struct PowerChannel {
   sensor::Sensor *active_power{nullptr};
   sensor::Sensor *apparent_power{nullptr};
   sensor::Sensor *power_factor{nullptr};
+  sensor::Sensor *reactive_power{nullptr};
+  sensor::Sensor *frequency{nullptr};
+  sensor::Sensor *voltage_current_angle{nullptr};
+  sensor::Sensor *apparent_energy{nullptr};
+  sensor::Sensor *reactive_energy{nullptr};
   sensor::Sensor *forward_active_energy{nullptr};
   sensor::Sensor *reverse_active_energy{nullptr};
   int32_t current_gain_calibration{0};
@@ -54,6 +64,8 @@ struct PowerChannel {
   uint16_t phase_angle_calibration{0};
   float forward_active_energy_total{0};
   float reverse_active_energy_total{0};
+  float apparent_energy_total{0};
+  float reactive_energy_total{0};
 };
 
 // Store data in a class that doesn't use multiple-inheritance (no vtables in flash!)
@@ -63,6 +75,15 @@ struct ADE7880Store {
   ISRInternalGPIOPin irq1_pin;
 
   static void gpio_intr(ADE7880Store *arg);
+};
+
+// Registers read for the optional per-phase sensors added on top of the basic set
+struct PhaseRegisters {
+  uint16_t var;
+  uint16_t vahr;
+  uint16_t varhr;
+  uint16_t period;
+  uint16_t angle;
 };
 
 class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
@@ -107,6 +128,7 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   template<typename F> void update_sensor_from_s16_register16_(sensor::Sensor *sensor, uint16_t a_register, F &&f);
 
   void update_active_energy_(PowerChannel *channel, uint16_t a_register);
+  void update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs);
 
   void reset_device_();
 

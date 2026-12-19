@@ -16,6 +16,7 @@ from esphome.const import (
     CONF_PHASE_B,
     CONF_PHASE_C,
     CONF_POWER_FACTOR,
+    CONF_REACTIVE_POWER,
     CONF_RESET_PIN,
     CONF_REVERSE_ACTIVE_ENERGY,
     CONF_VOLTAGE,
@@ -23,8 +24,11 @@ from esphome.const import (
     DEVICE_CLASS_ENERGY,
     DEVICE_CLASS_POWER_FACTOR,
     STATE_CLASS_MEASUREMENT,
+    STATE_CLASS_TOTAL,
     STATE_CLASS_TOTAL_INCREASING,
+    UNIT_DEGREES,
     UNIT_PERCENT,
+    UNIT_VOLT_AMPS_HOURS,
     UNIT_VOLT_AMPS_REACTIVE_HOURS,
 )
 from esphome.cpp_generator import MockObj
@@ -43,6 +47,9 @@ CONF_IRQ1_PIN = "irq1_pin"
 CONF_POWER_GAIN = "power_gain"
 
 CONF_NEUTRAL = "neutral"
+CONF_VOLTAGE_CURRENT_ANGLE = "voltage_current_angle"
+CONF_APPARENT_ENERGY = "apparent_energy"
+CONF_REACTIVE_ENERGY = "reactive_energy"
 
 # Tuple of sensor types that can be configured for power channels
 POWER_SENSOR_TYPES = (
@@ -53,6 +60,11 @@ POWER_SENSOR_TYPES = (
     CONF_POWER_FACTOR,
     CONF_FORWARD_ACTIVE_ENERGY,
     CONF_REVERSE_ACTIVE_ENERGY,
+    CONF_REACTIVE_POWER,
+    CONF_FREQUENCY,
+    CONF_VOLTAGE_CURRENT_ANGLE,
+    CONF_APPARENT_ENERGY,
+    CONF_REACTIVE_ENERGY,
 )
 POWER_CALIBRATION_TYPES = (
     CONF_CURRENT_GAIN,
@@ -124,6 +136,38 @@ POWER_CHANNEL_SCHEMA = cv.Schema(
                 accuracy_decimals=2,
                 device_class=DEVICE_CLASS_ENERGY,
                 state_class=STATE_CLASS_TOTAL_INCREASING,
+            ),
+            key=CONF_NAME,
+        ),
+        cv.Optional(CONF_REACTIVE_POWER): cv.maybe_simple_value(
+            sensor.sensor_schema(kind=sensor.REACTIVE_POWER, accuracy_decimals=1),
+            key=CONF_NAME,
+        ),
+        cv.Optional(CONF_FREQUENCY): cv.maybe_simple_value(
+            sensor.sensor_schema(kind=sensor.FREQUENCY, accuracy_decimals=2),
+            key=CONF_NAME,
+        ),
+        cv.Optional(CONF_VOLTAGE_CURRENT_ANGLE): cv.maybe_simple_value(
+            sensor.sensor_schema(
+                unit_of_measurement=UNIT_DEGREES,
+                accuracy_decimals=1,
+                state_class=STATE_CLASS_MEASUREMENT,
+            ),
+            key=CONF_NAME,
+        ),
+        cv.Optional(CONF_APPARENT_ENERGY): cv.maybe_simple_value(
+            sensor.sensor_schema(
+                unit_of_measurement=UNIT_VOLT_AMPS_HOURS,
+                accuracy_decimals=2,
+                state_class=STATE_CLASS_TOTAL_INCREASING,
+            ),
+            key=CONF_NAME,
+        ),
+        cv.Optional(CONF_REACTIVE_ENERGY): cv.maybe_simple_value(
+            sensor.sensor_schema(
+                unit_of_measurement=UNIT_VOLT_AMPS_REACTIVE_HOURS,
+                accuracy_decimals=2,
+                state_class=STATE_CLASS_TOTAL,
             ),
             key=CONF_NAME,
         ),

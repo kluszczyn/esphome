@@ -13,6 +13,11 @@ sensor:
       power_factor: Power Factor
       forward_active_energy: Forward Active Energy
       reverse_active_energy: Reverse Active Energy
+      reactive_power: Reactive Power
+      frequency: Frequency
+      voltage_current_angle: Voltage Current Angle
+      apparent_energy: Apparent Energy
+      reactive_energy: Reactive Energy
       calibration:
         current_gain: 3116628
         voltage_gain: -757178
@@ -26,6 +31,11 @@ sensor:
       power_factor: Power Factor
       forward_active_energy: Forward Active Energy
       reverse_active_energy: Reverse Active Energy
+      reactive_power: Reactive Power
+      frequency: Frequency
+      voltage_current_angle: Voltage Current Angle
+      apparent_energy: Apparent Energy
+      reactive_energy: Reactive Energy
       calibration:
         current_gain: 3133655
         voltage_gain: -755235
@@ -39,6 +49,11 @@ sensor:
       power_factor: Power Factor
       forward_active_energy: Forward Active Energy
       reverse_active_energy: Reverse Active Energy
+      reactive_power: Reactive Power
+      frequency: Frequency
+      voltage_current_angle: Voltage Current Angle
+      apparent_energy: Apparent Energy
+      reactive_energy: Reactive Energy
       calibration:
         current_gain: 3111158
         voltage_gain: -743813
