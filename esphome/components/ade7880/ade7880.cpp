@@ -33,9 +33,18 @@ static constexpr uint8_t HARMONICS_NEUTRAL = 3;
 static constexpr uint16_t GAIN_PGA2_SHIFT = 3;
 static constexpr uint16_t GAIN_PGA3_SHIFT = 6;
 
+static void publish_if_set(sensor::Sensor *sens, float value) {
+  if (sens != nullptr) {
+    sens->publish_state(value);
+  }
+}
+
 void IRAM_ATTR ADE7880Store::gpio_intr(ADE7880Store *arg) { arg->reset_done = true; }
 
 void ADE7880::setup() {
+  if (this->energy_interval_ != 0) {
+    this->set_interval(this->energy_interval_, [this]() { this->poll_energy_(); });
+  }
   if (this->irq0_pin_ != nullptr) {
     this->irq0_pin_->setup();
   }
@@ -163,32 +172,66 @@ void ADE7880::apply_settings() {
   this->reset_device_();
 }
 
-void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register) {
-  if (channel->forward_active_energy == nullptr && channel->reverse_active_energy == nullptr &&
-      this->total_ == nullptr) {
-    return;
+void ADE7880::add_energy_(PowerChannel *channel, const EnergyRegisters &regs) {
+  auto *total = this->total_;
+  if (channel->forward_active_energy != nullptr || channel->reverse_active_energy != nullptr || total != nullptr) {
+    // The ADE7880 has no separate forward/reverse active energy accumulators. The xWATTHR registers
+    // accumulate signed energy since the last read (positive = imported/forward, negative = exported/
+    // reverse), so split the value by sign into the forward and reverse running totals.
+    const float val = this->read_s32_register16_(regs.watthr) / this->energy_scale_;
+    if (val >= 0.0f) {
+      channel->forward_active_energy_total += val;
+    } else {
+      channel->reverse_active_energy_total -= val;
+    }
+    if (total != nullptr) {
+      total->active_energy_total += val;
+      // Imports and exports of different phases are kept apart, so they do not cancel each other
+      if (val >= 0.0f) {
+        total->forward_active_energy_total += val;
+      } else {
+        total->reverse_active_energy_total -= val;
+      }
+    }
   }
 
-  // The ADE7880 has no separate forward/reverse active energy accumulators. The xWATTHR registers
-  // accumulate signed energy since the last read (positive = imported/forward, negative = exported/
-  // reverse), so split the value by sign into the forward and reverse running totals.
-  float val = this->read_s32_register16_(a_register) / this->energy_scale_;
-  this->sums_.active_energy += val;
-  // Imports and exports of different phases are kept apart, so they do not cancel each other
-  if (val >= 0.0f) {
-    this->sums_.forward_active_energy += val;
-  } else {
-    this->sums_.reverse_active_energy -= val;
-  }
-  if (val >= 0.0f) {
-    if (channel->forward_active_energy != nullptr) {
-      channel->forward_active_energy->publish_state(channel->forward_active_energy_total += val);
-    }
-  } else {
-    if (channel->reverse_active_energy != nullptr) {
-      channel->reverse_active_energy->publish_state(channel->reverse_active_energy_total -= val);
+  // Apparent and reactive energy registers are signed and reset when read, like the active energy ones
+  if (channel->apparent_energy != nullptr || total != nullptr) {
+    const float val = this->read_s32_register16_(regs.vahr) / this->energy_scale_;
+    channel->apparent_energy_total += val;
+    if (total != nullptr) {
+      total->apparent_energy_total += val;
     }
   }
+  if (channel->reactive_energy != nullptr || total != nullptr) {
+    const float val = this->read_s32_register16_(regs.varhr) / this->energy_scale_;
+    channel->reactive_energy_total += val;
+    if (total != nullptr) {
+      total->reactive_energy_total += val;
+    }
+  }
+}
+
+void ADE7880::poll_energy_() {
+  if (this->store_.reset_pending) {
+    return;
+  }
+  if (this->channel_a_ != nullptr) {
+    this->add_energy_(this->channel_a_, {AWATTHR, AVAHR, AFVARHR});
+  }
+  if (this->channel_b_ != nullptr) {
+    this->add_energy_(this->channel_b_, {BWATTHR, BVAHR, BFVARHR});
+  }
+  if (this->channel_c_ != nullptr) {
+    this->add_energy_(this->channel_c_, {CWATTHR, CVAHR, CFVARHR});
+  }
+}
+
+void ADE7880::publish_energy_(PowerChannel *channel) {
+  publish_if_set(channel->forward_active_energy, channel->forward_active_energy_total);
+  publish_if_set(channel->reverse_active_energy, channel->reverse_active_energy_total);
+  publish_if_set(channel->apparent_energy, channel->apparent_energy_total);
+  publish_if_set(channel->reactive_energy, channel->reactive_energy_total);
 }
 
 void ADE7880::update_active_power_(PowerChannel *channel, uint16_t a_register) {
@@ -221,23 +264,11 @@ void ADE7880::update_totals_() {
   if (total->apparent_power != nullptr) {
     total->apparent_power->publish_state(this->sums_.apparent_power);
   }
-  if (total->active_energy != nullptr) {
-    total->active_energy->publish_state(total->active_energy_total += this->sums_.active_energy);
-  }
-  if (total->forward_active_energy != nullptr) {
-    total->forward_active_energy->publish_state(total->forward_active_energy_total +=
-                                                this->sums_.forward_active_energy);
-  }
-  if (total->reverse_active_energy != nullptr) {
-    total->reverse_active_energy->publish_state(total->reverse_active_energy_total +=
-                                                this->sums_.reverse_active_energy);
-  }
-  if (total->apparent_energy != nullptr) {
-    total->apparent_energy->publish_state(total->apparent_energy_total += this->sums_.apparent_energy);
-  }
-  if (total->reactive_energy != nullptr) {
-    total->reactive_energy->publish_state(total->reactive_energy_total += this->sums_.reactive_energy);
-  }
+  publish_if_set(total->active_energy, total->active_energy_total);
+  publish_if_set(total->forward_active_energy, total->forward_active_energy_total);
+  publish_if_set(total->reverse_active_energy, total->reverse_active_energy_total);
+  publish_if_set(total->apparent_energy, total->apparent_energy_total);
+  publish_if_set(total->reactive_energy, total->reactive_energy_total);
 }
 
 void ADE7880::update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs) {
@@ -254,22 +285,6 @@ void ADE7880::update_phase_extras_(PowerChannel *channel, const PhaseRegisters &
       angle -= 360.0f;
     }
     channel->voltage_current_angle->publish_state(angle);
-  }
-
-  // Energy registers are signed and reset when read, like the active energy ones
-  if (channel->apparent_energy != nullptr || this->total_ != nullptr) {
-    const float energy = this->read_s32_register16_(regs.vahr) / this->energy_scale_;
-    this->sums_.apparent_energy += energy;
-    if (channel->apparent_energy != nullptr) {
-      channel->apparent_energy->publish_state(channel->apparent_energy_total += energy);
-    }
-  }
-  if (channel->reactive_energy != nullptr || this->total_ != nullptr) {
-    const float energy = this->read_s32_register16_(regs.varhr) / this->energy_scale_;
-    this->sums_.reactive_energy += energy;
-    if (channel->reactive_energy != nullptr) {
-      channel->reactive_energy->publish_state(channel->reactive_energy_total += energy);
-    }
   }
 }
 
@@ -339,6 +354,9 @@ void ADE7880::update() {
 
   auto start = millis();
   this->sums_ = {};
+  if (this->energy_interval_ == 0) {
+    this->poll_energy_();
+  }
 
   if (this->channel_n_ != nullptr) {
     auto *chan = this->channel_n_;
@@ -356,8 +374,8 @@ void ADE7880::update() {
     this->update_apparent_power_(chan, AVA);
     this->update_sensor_from_s16_register16_(chan->power_factor, APF,
                                              [](float val) { return std::abs(val / -327.68f); });
-    this->update_active_energy_(chan, AWATTHR);
-    this->update_phase_extras_(chan, {AVAHR, AFVARHR, APERIOD, ANGLE0});
+    this->publish_energy_(chan);
+    this->update_phase_extras_(chan, {APERIOD, ANGLE0});
   }
 
   if (this->channel_b_ != nullptr) {
@@ -370,8 +388,8 @@ void ADE7880::update() {
     this->update_apparent_power_(chan, BVA);
     this->update_sensor_from_s16_register16_(chan->power_factor, BPF,
                                              [](float val) { return std::abs(val / -327.68f); });
-    this->update_active_energy_(chan, BWATTHR);
-    this->update_phase_extras_(chan, {BVAHR, BFVARHR, BPERIOD, ANGLE1});
+    this->publish_energy_(chan);
+    this->update_phase_extras_(chan, {BPERIOD, ANGLE1});
   }
 
   if (this->channel_c_ != nullptr) {
@@ -384,8 +402,8 @@ void ADE7880::update() {
     this->update_apparent_power_(chan, CVA);
     this->update_sensor_from_s16_register16_(chan->power_factor, CPF,
                                              [](float val) { return std::abs(val / -327.68f); });
-    this->update_active_energy_(chan, CWATTHR);
-    this->update_phase_extras_(chan, {CVAHR, CFVARHR, CPERIOD, ANGLE2});
+    this->publish_energy_(chan);
+    this->update_phase_extras_(chan, {CPERIOD, ANGLE2});
   }
 
   if (this->total_ != nullptr) {
@@ -404,8 +422,9 @@ void ADE7880::dump_config() {
                 "ADE7880:\n"
                 "  Frequency: %.0f Hz\n"
                 "  Gain register: 0x%04X\n"
+                "  Energy update interval: %" PRIu32 " ms (0 = with every update)\n"
                 "  Die version: %u",
-                this->frequency_, this->gain_register_, this->version_);
+                this->frequency_, this->gain_register_, this->energy_interval_, this->version_);
   LOG_PIN("  IRQ0  Pin: ", this->irq0_pin_);
   LOG_PIN("  IRQ1  Pin: ", this->irq1_pin_);
   LOG_PIN("  RESET Pin: ", this->reset_pin_);

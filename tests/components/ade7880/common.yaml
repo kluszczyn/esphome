@@ -6,6 +6,7 @@ sensor:
     reset_pin: ${reset_pin}
     frequency: 60Hz
     current_pga: 2
+    energy_update_interval: 500ms
     neutral_pga: 1
     voltage_pga: 1
     phase_a:

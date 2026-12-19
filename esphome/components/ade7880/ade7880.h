@@ -90,15 +90,10 @@ struct TotalChannel {
   float reactive_energy_total{0};
 };
 
-// What the phases added up to during one update
+// What the phases added up to during one update (power only; energy is added up in the channels)
 struct PhaseSums {
   float active_power{0};
   float apparent_power{0};
-  float active_energy{0};
-  float forward_active_energy{0};
-  float reverse_active_energy{0};
-  float apparent_energy{0};
-  float reactive_energy{0};
 };
 
 struct Harmonic {
@@ -151,10 +146,15 @@ struct ADE7880Store {
 
 // Registers read for the optional per-phase sensors added on top of the basic set
 struct PhaseRegisters {
-  uint16_t vahr;
-  uint16_t varhr;
   uint16_t period;
   uint16_t angle;
+};
+
+// Energy registers of one phase; reading one clears it
+struct EnergyRegisters {
+  uint16_t watthr;
+  uint16_t vahr;
+  uint16_t varhr;
 };
 
 class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
@@ -171,6 +171,8 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   void set_harmonics_phase(uint8_t phase);
   void set_harmonic_order(uint8_t index, uint8_t order);
   void apply_settings();
+  // Read the energy registers on their own schedule; 0 reads them with every update
+  void set_energy_update_interval(uint32_t interval_ms) { this->energy_interval_ = interval_ms; }
   void set_channel_n(NeutralChannel *channel) { this->channel_n_ = channel; }
   void set_channel_a(PowerChannel *channel) { this->channel_a_ = channel; }
   void set_channel_b(PowerChannel *channel) { this->channel_b_ = channel; }
@@ -208,6 +210,7 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   HarmonicsChannel *harmonics_{nullptr};
   TotalChannel *total_{nullptr};
   PhaseSums sums_{};
+  uint32_t energy_interval_{0};
 
   void calibrate_s10zp_reading_(uint16_t a_register, int16_t calibration);
   void calibrate_s24zpse_reading_(uint16_t a_register, int32_t calibration);
@@ -220,7 +223,9 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   template<typename F> void update_sensor_from_s24zp_register16_(sensor::Sensor *sensor, uint16_t a_register, F &&f);
   template<typename F> void update_sensor_from_s16_register16_(sensor::Sensor *sensor, uint16_t a_register, F &&f);
 
-  void update_active_energy_(PowerChannel *channel, uint16_t a_register);
+  void poll_energy_();
+  void add_energy_(PowerChannel *channel, const EnergyRegisters &regs);
+  void publish_energy_(PowerChannel *channel);
   void update_active_power_(PowerChannel *channel, uint16_t a_register);
   void update_apparent_power_(PowerChannel *channel, uint16_t a_register);
   void update_totals_();

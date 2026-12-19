@@ -1,4 +1,4 @@
-from esphome import automation, pins
+from esphome import automation, core, pins
 import esphome.codegen as cg
 from esphome.components import i2c, sensor
 import esphome.config_validation as cv
@@ -54,6 +54,7 @@ CONF_VOLTAGE_PGA = "voltage_pga"
 # Gain 1, 2 or 4 gives the GAIN register field value 0, 1 or 2
 PGA_GAINS = {1: 0, 2: 1, 4: 2}
 CONF_HARMONICS = "harmonics"
+CONF_ENERGY_UPDATE_INTERVAL = "energy_update_interval"
 CONF_TOTAL = "total"
 CONF_ACTIVE_ENERGY = "active_energy"
 CONF_ORDER = "order"
@@ -433,6 +434,10 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_CURRENT_PGA, default=1): cv.one_of(*PGA_GAINS, int=True),
             cv.Optional(CONF_NEUTRAL_PGA, default=1): cv.one_of(*PGA_GAINS, int=True),
             cv.Optional(CONF_VOLTAGE_PGA, default=1): cv.one_of(*PGA_GAINS, int=True),
+            cv.Optional(CONF_ENERGY_UPDATE_INTERVAL): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(min=core.TimePeriod(milliseconds=250)),
+            ),
             cv.Optional(CONF_IRQ0_PIN): pins.internal_gpio_input_pin_schema,
             cv.Required(CONF_IRQ1_PIN): pins.internal_gpio_input_pin_schema,
             cv.Optional(CONF_RESET_PIN): pins.internal_gpio_output_pin_schema,
@@ -475,6 +480,9 @@ async def to_code(config: ConfigType) -> None:
     await cg.add_pin(var.set_reset_pin, config.get(CONF_RESET_PIN))
 
     cg.add(var.set_frequency(config[CONF_FREQUENCY]))
+    cg.add_optional(
+        var.set_energy_update_interval, config.get(CONF_ENERGY_UPDATE_INTERVAL)
+    )
     cg.add(
         var.set_gains(
             PGA_GAINS[config[CONF_CURRENT_PGA]],
