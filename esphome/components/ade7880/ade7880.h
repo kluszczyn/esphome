@@ -44,6 +44,7 @@ struct PowerChannel {
   void set_sag(binary_sensor::BinarySensor *sens) { this->sag = sens; }
   void set_overvoltage(binary_sensor::BinarySensor *sens) { this->overvoltage = sens; }
   void set_exporting(binary_sensor::BinarySensor *sens) { this->exporting = sens; }
+  void set_phase_loss(binary_sensor::BinarySensor *sens) { this->phase_loss = sens; }
 #endif
   void set_forward_active_energy(sensor::Sensor *sens) { this->forward_active_energy = sens; }
   void set_reverse_active_energy(sensor::Sensor *sens) { this->reverse_active_energy = sens; }
@@ -68,6 +69,7 @@ struct PowerChannel {
   binary_sensor::BinarySensor *sag{nullptr};
   binary_sensor::BinarySensor *overvoltage{nullptr};
   binary_sensor::BinarySensor *exporting{nullptr};
+  binary_sensor::BinarySensor *phase_loss{nullptr};
 #endif
   int32_t current_gain_calibration{0};
   int32_t voltage_gain_calibration{0};
@@ -204,6 +206,11 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   }
   // Voltage in volts (RMS equivalent of the peak) above which an overvoltage event is raised
   void set_overvoltage_threshold(float volts) { this->overvoltage_voltage_ = volts; }
+  // Time without a voltage zero crossing before a phase counts as lost, in 62.5 microsecond steps
+  void set_phase_loss_timeout(uint16_t ticks) { this->phase_loss_ticks_ = ticks; }
+#ifdef USE_BINARY_SENSOR
+  void set_phase_sequence_error(binary_sensor::BinarySensor *sens) { this->phase_sequence_error_ = sens; }
+#endif
 
   void setup() override;
 
@@ -240,7 +247,12 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   float overvoltage_voltage_{0};
   uint32_t mask0_{0};
   uint32_t mask1_{0};
+  uint16_t phase_loss_ticks_{0xFFFF};
   uint8_t sag_cycles_{4};
+  uint8_t lost_phases_{0};  // one bit per phase
+#ifdef USE_BINARY_SENSOR
+  binary_sensor::BinarySensor *phase_sequence_error_{nullptr};
+#endif
 
   void calibrate_s10zp_reading_(uint16_t a_register, int16_t calibration);
   void calibrate_s24zpse_reading_(uint16_t a_register, int32_t calibration);
@@ -265,6 +277,7 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   void handle_interrupts_();
   void update_alert_levels_(uint16_t phstatus, uint16_t phsign);
   void poll_alert_levels_();
+  void check_phase_loss_();
   uint32_t level_for_volts_(float volts) const;
 
   void reset_device_();

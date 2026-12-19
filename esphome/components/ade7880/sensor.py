@@ -62,10 +62,13 @@ CONF_ENABLED = "enabled"
 CONF_SAG = "sag"
 CONF_OVERVOLTAGE = "overvoltage"
 CONF_EXPORTING = "exporting"
+CONF_PHASE_LOSS = "phase_loss"
+CONF_PHASE_LOSS_TIMEOUT = "phase_loss_timeout"
+CONF_PHASE_SEQUENCE_ERROR = "phase_sequence_error"
 CONF_SAG_VOLTAGE = "sag_voltage"
 CONF_SAG_CYCLES = "sag_cycles"
 CONF_OVERVOLTAGE_THRESHOLD = "overvoltage_threshold"
-POWER_BINARY_TYPES = (CONF_SAG, CONF_OVERVOLTAGE, CONF_EXPORTING)
+POWER_BINARY_TYPES = (CONF_SAG, CONF_OVERVOLTAGE, CONF_EXPORTING, CONF_PHASE_LOSS)
 CONF_PHASE = "phase"
 CONF_FUNDAMENTAL_VOLTAGE = "fundamental_voltage"
 CONF_FUNDAMENTAL_CURRENT = "fundamental_current"
@@ -284,6 +287,7 @@ POWER_CHANNEL_SCHEMA = cv.Schema(
         cv.Optional(CONF_SAG): binary_sensor.binary_sensor_schema(),
         cv.Optional(CONF_OVERVOLTAGE): binary_sensor.binary_sensor_schema(),
         cv.Optional(CONF_EXPORTING): binary_sensor.binary_sensor_schema(),
+        cv.Optional(CONF_PHASE_LOSS): binary_sensor.binary_sensor_schema(),
         cv.Required(CONF_CALIBRATION): cv.Schema(
             {
                 cv.Required(CONF_CURRENT_GAIN): cv.int_,
@@ -469,6 +473,16 @@ CONFIG_SCHEMA = cv.All(
                 cv.voltage, cv.Range(min=1.0, max=500.0)
             ),
             cv.Optional(CONF_SAG_CYCLES, default=4): cv.int_range(min=1, max=255),
+            cv.Optional(CONF_PHASE_LOSS_TIMEOUT, default="200ms"): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(
+                    min=core.TimePeriod(milliseconds=20),
+                    max=core.TimePeriod(milliseconds=4000),
+                ),
+            ),
+            cv.Optional(CONF_PHASE_SEQUENCE_ERROR): cv.maybe_simple_value(
+                binary_sensor.binary_sensor_schema(), key=CONF_NAME
+            ),
             cv.Optional(CONF_OVERVOLTAGE_THRESHOLD): cv.All(
                 cv.voltage, cv.Range(min=1.0, max=500.0)
             ),
@@ -522,6 +536,15 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_frequency(config[CONF_FREQUENCY]))
     if CONF_SAG_VOLTAGE in config:
         cg.add(var.set_sag(config[CONF_SAG_VOLTAGE], config[CONF_SAG_CYCLES]))
+    # The timeout register counts in steps of 62.5 microseconds
+    cg.add(
+        var.set_phase_loss_timeout(
+            int(config[CONF_PHASE_LOSS_TIMEOUT].total_milliseconds * 16)
+        )
+    )
+    if sequence_conf := config.get(CONF_PHASE_SEQUENCE_ERROR):
+        sequence = await binary_sensor.new_binary_sensor(sequence_conf)
+        cg.add(var.set_phase_sequence_error(sequence))
     cg.add_optional(
         var.set_overvoltage_threshold, config.get(CONF_OVERVOLTAGE_THRESHOLD)
     )

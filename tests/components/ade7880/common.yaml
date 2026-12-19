@@ -9,6 +9,8 @@ sensor:
     sag_voltage: 180V
     sag_cycles: 4
     overvoltage_threshold: 260V
+    phase_loss_timeout: 200ms
+    phase_sequence_error: Phase Sequence Error
     energy_update_interval: 500ms
     neutral_pga: 1
     voltage_pga: 1
@@ -17,6 +19,7 @@ sensor:
       sag: Sag
       overvoltage: Overvoltage
       exporting: Exporting
+      phase_loss: Phase Loss
       voltage: Voltage
       current: Current
       active_power: Active Power

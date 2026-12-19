@@ -34,6 +34,11 @@ static constexpr uint16_t HCONFIG_HRATE_DISABLED = 0x00E0;  // HRATE = 111: harm
 static constexpr uint8_t HARMONICS_NEUTRAL = 3;
 static constexpr uint32_t OVERVOLTAGE_ID_BASE = 0;  // 0 to 2, one per phase
 static constexpr uint32_t ALERT_LEVELS_ID = 3;
+static constexpr uint32_t SEQUENCE_ERROR_ID = 4;
+static constexpr uint32_t PHASE_LOSS_CHECK_ID = 5;
+static constexpr uint32_t PHASE_LOSS_CHECK_MS = 500;
+// The chip finds no zero crossings in a voltage below a tenth of full scale; its RMS reading is then below this
+static constexpr int32_t PHASE_PRESENT_RMS = 375972;
 static constexpr uint32_t OVERVOLTAGE_HOLD_MS = 2000;
 static constexpr float SQRT_TWO = 1.41421356f;
 static constexpr float VOLTAGE_GAIN_ONE = 8388608.0f;  // 2^23: the voltage gain registers add this fraction of 1
@@ -146,6 +151,25 @@ void ADE7880::handle_interrupts_() {
   }
 #endif
 
+#ifdef USE_BINARY_SENSOR
+  if ((status1 & STATUS1_SEQERR) != 0 && this->phase_sequence_error_ != nullptr) {
+    // The chip raises this at every zero crossing while the order is wrong, so each event extends the hold
+    this->phase_sequence_error_->publish_state(true);
+    this->set_timeout(SEQUENCE_ERROR_ID, OVERVOLTAGE_HOLD_MS,
+                      [this]() { this->phase_sequence_error_->publish_state(false); });
+  }
+  PowerChannel *phase_channels[] = {this->channel_a_, this->channel_b_, this->channel_c_};
+  for (uint8_t i = 0; i < 3; i++) {
+    if (phase_channels[i] != nullptr && phase_channels[i]->phase_loss != nullptr &&
+        (status1 & (1u << (STATUS1_ZXTOV_SHIFT + i))) != 0) {
+      phase_channels[i]->phase_loss->publish_state(true);
+      this->lost_phases_ |= 1 << i;
+      // The chip does not say when the voltage is back, so look at the voltage until it is
+      this->set_interval(PHASE_LOSS_CHECK_ID, PHASE_LOSS_CHECK_MS, [this]() { this->check_phase_loss_(); });
+    }
+  }
+#endif
+
   // A new event during the handling above keeps the pin low without a new edge
   if ((status0 | status1) != 0) {
     if (this->irq0_pin_ != nullptr && !this->irq0_pin_->digital_read()) {
@@ -154,6 +178,25 @@ void ADE7880::handle_interrupts_() {
     if (!this->irq1_pin_->digital_read()) {
       this->store_.reset_done = true;
     }
+  }
+}
+
+void ADE7880::check_phase_loss_() {
+  if (this->store_.reset_pending) {
+    return;
+  }
+#ifdef USE_BINARY_SENSOR
+  static constexpr uint16_t VRMS_REGISTERS[3] = {AVRMS, BVRMS, CVRMS};
+  PowerChannel *channels[] = {this->channel_a_, this->channel_b_, this->channel_c_};
+  for (uint8_t i = 0; i < 3; i++) {
+    if ((this->lost_phases_ & (1 << i)) != 0 && this->read_s24zp_register16_(VRMS_REGISTERS[i]) >= PHASE_PRESENT_RMS) {
+      this->lost_phases_ &= ~(1 << i);
+      channels[i]->phase_loss->publish_state(false);
+    }
+  }
+#endif
+  if (this->lost_phases_ == 0) {
+    this->cancel_interval(PHASE_LOSS_CHECK_ID);
   }
 }
 
@@ -568,6 +611,9 @@ void ADE7880::dump_config() {
   if (this->overvoltage_voltage_ > 0.0f) {
     ESP_LOGCONFIG(TAG, "  Overvoltage above %.0f V", this->overvoltage_voltage_);
   }
+#ifdef USE_BINARY_SENSOR
+  LOG_BINARY_SENSOR("  ", "Phase Sequence Error", this->phase_sequence_error_);
+#endif
   LOG_PIN("  IRQ0  Pin: ", this->irq0_pin_);
   LOG_PIN("  IRQ1  Pin: ", this->irq1_pin_);
   LOG_PIN("  RESET Pin: ", this->reset_pin_);
@@ -592,6 +638,7 @@ void ADE7880::dump_config() {
     LOG_BINARY_SENSOR("    ", "Sag", this->channel_a_->sag);
     LOG_BINARY_SENSOR("    ", "Overvoltage", this->channel_a_->overvoltage);
     LOG_BINARY_SENSOR("    ", "Exporting", this->channel_a_->exporting);
+    LOG_BINARY_SENSOR("    ", "Phase Loss", this->channel_a_->phase_loss);
 #endif
     LOG_SENSOR("    ", "Apparent Power", this->channel_a_->apparent_power);
     LOG_SENSOR("    ", "Power Factor", this->channel_a_->power_factor);
@@ -620,6 +667,7 @@ void ADE7880::dump_config() {
     LOG_BINARY_SENSOR("    ", "Sag", this->channel_b_->sag);
     LOG_BINARY_SENSOR("    ", "Overvoltage", this->channel_b_->overvoltage);
     LOG_BINARY_SENSOR("    ", "Exporting", this->channel_b_->exporting);
+    LOG_BINARY_SENSOR("    ", "Phase Loss", this->channel_b_->phase_loss);
 #endif
     LOG_SENSOR("    ", "Apparent Power", this->channel_b_->apparent_power);
     LOG_SENSOR("    ", "Power Factor", this->channel_b_->power_factor);
@@ -648,6 +696,7 @@ void ADE7880::dump_config() {
     LOG_BINARY_SENSOR("    ", "Sag", this->channel_c_->sag);
     LOG_BINARY_SENSOR("    ", "Overvoltage", this->channel_c_->overvoltage);
     LOG_BINARY_SENSOR("    ", "Exporting", this->channel_c_->exporting);
+    LOG_BINARY_SENSOR("    ", "Phase Loss", this->channel_c_->phase_loss);
 #endif
     LOG_SENSOR("    ", "Apparent Power", this->channel_c_->apparent_power);
     LOG_SENSOR("    ", "Power Factor", this->channel_c_->power_factor);
@@ -787,6 +836,21 @@ void ADE7880::init_device_() {
     if (channel->exporting != nullptr) {
       this->mask0_ |= STATUS0_REVAP_ALL;
     }
+  }
+  if (this->phase_sequence_error_ != nullptr) {
+    this->mask1_ |= STATUS1_SEQERR;
+  }
+  this->lost_phases_ = 0;
+  bool phase_loss = false;
+  PowerChannel *phase_channels[] = {this->channel_a_, this->channel_b_, this->channel_c_};
+  for (uint8_t i = 0; i < 3; i++) {
+    if (phase_channels[i] != nullptr && phase_channels[i]->phase_loss != nullptr) {
+      this->mask1_ |= 1u << (STATUS1_ZXTOV_SHIFT + i);
+      phase_loss = true;
+    }
+  }
+  if (phase_loss) {
+    this->write_u16_register16_(ZXTOUT, this->phase_loss_ticks_);
   }
 #endif
   if ((this->mask1_ & STATUS1_SAG) != 0) {
