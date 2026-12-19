@@ -8,7 +8,6 @@ sensor:
     current_pga: 2
     neutral_pga: 1
     voltage_pga: 1
-    no_load_threshold: 2
     phase_a:
       name: Channel A
       voltage: Voltage
@@ -20,7 +19,6 @@ sensor:
       frequency: Frequency
       voltage_current_angle: Voltage Current Angle
       apparent_energy: Apparent Energy
-      no_load: No Load
       reactive_energy: Reactive Energy
       calibration:
         current_gain: 3116628
@@ -38,7 +36,6 @@ sensor:
       frequency: Frequency
       voltage_current_angle: Voltage Current Angle
       apparent_energy: Apparent Energy
-      no_load: No Load
       reactive_energy: Reactive Energy
       calibration:
         current_gain: 3133655
@@ -56,7 +53,6 @@ sensor:
       frequency: Frequency
       voltage_current_angle: Voltage Current Angle
       apparent_energy: Apparent Energy
-      no_load: No Load
       reactive_energy: Reactive Energy
       calibration:
         current_gain: 3111158

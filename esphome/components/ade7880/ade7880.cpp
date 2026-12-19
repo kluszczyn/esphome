@@ -115,14 +115,8 @@ void ADE7880::set_gains(uint8_t current_pga, uint8_t neutral_pga, uint8_t voltag
   this->energy_scale_ = ENERGY_LSB_PER_WH * current_gain * voltage_gain;
 }
 
-void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register, bool no_load) {
+void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register) {
   if (channel->forward_active_energy == nullptr && channel->reverse_active_energy == nullptr) {
-    return;
-  }
-
-  if (no_load) {
-    // Reading clears the register; the value is only noise
-    this->read_s32_register16_(a_register);
     return;
   }
 
@@ -141,20 +135,12 @@ void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register, 
   }
 }
 
-// Publishes the apparent power and returns true if it is below the no-load threshold
-bool ADE7880::update_apparent_power_(PowerChannel *channel, uint16_t a_register) {
-  if (channel->apparent_power == nullptr && this->no_load_threshold_ <= 0.0f) {
-    return false;
-  }
-
-  const float apparent_power = this->read_s24zp_register16_(a_register) / this->power_scale_;
-  if (channel->apparent_power != nullptr) {
-    channel->apparent_power->publish_state(apparent_power);
-  }
-  return apparent_power < this->no_load_threshold_;
+void ADE7880::update_apparent_power_(PowerChannel *channel, uint16_t a_register) {
+  this->update_sensor_from_s24zp_register16_(channel->apparent_power, a_register,
+                                             [scale = this->power_scale_](float val) { return val / scale; });
 }
 
-void ADE7880::update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs, bool no_load) {
+void ADE7880::update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs) {
   if (channel->frequency != nullptr) {
     // The period register counts in units of 1/256000 s, minus one
     channel->frequency->publish_state(PERIOD_CLOCK_HZ / (this->read_u16_register16_(regs.period) + 1.0f));
@@ -171,15 +157,6 @@ void ADE7880::update_phase_extras_(PowerChannel *channel, const PhaseRegisters &
   }
 
   // Energy registers are signed and reset when read, like the active energy ones
-  if (no_load) {
-    if (channel->apparent_energy != nullptr) {
-      this->read_s32_register16_(regs.vahr);
-    }
-    if (channel->reactive_energy != nullptr) {
-      this->read_s32_register16_(regs.varhr);
-    }
-    return;
-  }
   if (channel->apparent_energy != nullptr) {
     channel->apparent_energy_total += this->read_s32_register16_(regs.vahr) / this->energy_scale_;
     channel->apparent_energy->publish_state(channel->apparent_energy_total);
@@ -248,16 +225,11 @@ void ADE7880::update() {
                                                [scale = this->voltage_scale_](float val) { return val / scale; });
     this->update_sensor_from_s24zp_register16_(chan->active_power, AWATT,
                                                [scale = this->power_scale_](float val) { return val / scale; });
-    const bool no_load = this->update_apparent_power_(chan, AVA);
+    this->update_apparent_power_(chan, AVA);
     this->update_sensor_from_s16_register16_(chan->power_factor, APF,
                                              [](float val) { return std::abs(val / -327.68f); });
-    this->update_active_energy_(chan, AWATTHR, no_load);
-#ifdef USE_BINARY_SENSOR
-    if (chan->no_load != nullptr) {
-      chan->no_load->publish_state(no_load);
-    }
-#endif
-    this->update_phase_extras_(chan, {AVAHR, AFVARHR, APERIOD, ANGLE0}, no_load);
+    this->update_active_energy_(chan, AWATTHR);
+    this->update_phase_extras_(chan, {AVAHR, AFVARHR, APERIOD, ANGLE0});
   }
 
   if (this->channel_b_ != nullptr) {
@@ -268,16 +240,11 @@ void ADE7880::update() {
                                                [scale = this->voltage_scale_](float val) { return val / scale; });
     this->update_sensor_from_s24zp_register16_(chan->active_power, BWATT,
                                                [scale = this->power_scale_](float val) { return val / scale; });
-    const bool no_load = this->update_apparent_power_(chan, BVA);
+    this->update_apparent_power_(chan, BVA);
     this->update_sensor_from_s16_register16_(chan->power_factor, BPF,
                                              [](float val) { return std::abs(val / -327.68f); });
-    this->update_active_energy_(chan, BWATTHR, no_load);
-#ifdef USE_BINARY_SENSOR
-    if (chan->no_load != nullptr) {
-      chan->no_load->publish_state(no_load);
-    }
-#endif
-    this->update_phase_extras_(chan, {BVAHR, BFVARHR, BPERIOD, ANGLE1}, no_load);
+    this->update_active_energy_(chan, BWATTHR);
+    this->update_phase_extras_(chan, {BVAHR, BFVARHR, BPERIOD, ANGLE1});
   }
 
   if (this->channel_c_ != nullptr) {
@@ -288,16 +255,11 @@ void ADE7880::update() {
                                                [scale = this->voltage_scale_](float val) { return val / scale; });
     this->update_sensor_from_s24zp_register16_(chan->active_power, CWATT,
                                                [scale = this->power_scale_](float val) { return val / scale; });
-    const bool no_load = this->update_apparent_power_(chan, CVA);
+    this->update_apparent_power_(chan, CVA);
     this->update_sensor_from_s16_register16_(chan->power_factor, CPF,
                                              [](float val) { return std::abs(val / -327.68f); });
-    this->update_active_energy_(chan, CWATTHR, no_load);
-#ifdef USE_BINARY_SENSOR
-    if (chan->no_load != nullptr) {
-      chan->no_load->publish_state(no_load);
-    }
-#endif
-    this->update_phase_extras_(chan, {CVAHR, CFVARHR, CPERIOD, ANGLE2}, no_load);
+    this->update_active_energy_(chan, CWATTHR);
+    this->update_phase_extras_(chan, {CVAHR, CFVARHR, CPERIOD, ANGLE2});
   }
 
   if (this->harmonics_ != nullptr) {
@@ -312,9 +274,8 @@ void ADE7880::dump_config() {
                 "ADE7880:\n"
                 "  Frequency: %.0f Hz\n"
                 "  Gain register: 0x%04X\n"
-                "  No-load threshold: %.1f VA\n"
                 "  Die version: %u",
-                this->frequency_, this->gain_register_, this->no_load_threshold_, this->version_);
+                this->frequency_, this->gain_register_, this->version_);
   LOG_PIN("  IRQ0  Pin: ", this->irq0_pin_);
   LOG_PIN("  IRQ1  Pin: ", this->irq1_pin_);
   LOG_PIN("  RESET Pin: ", this->reset_pin_);
@@ -331,9 +292,6 @@ void ADE7880::dump_config() {
     LOG_SENSOR("    ", "Frequency", this->channel_a_->frequency);
     LOG_SENSOR("    ", "Voltage Current Angle", this->channel_a_->voltage_current_angle);
     LOG_SENSOR("    ", "Apparent Energy", this->channel_a_->apparent_energy);
-#ifdef USE_BINARY_SENSOR
-    LOG_BINARY_SENSOR("    ", "No Load", this->channel_a_->no_load);
-#endif
     LOG_SENSOR("    ", "Reactive Energy", this->channel_a_->reactive_energy);
     ESP_LOGCONFIG(TAG,
                   "    Calibration:\n"
@@ -357,9 +315,6 @@ void ADE7880::dump_config() {
     LOG_SENSOR("    ", "Frequency", this->channel_b_->frequency);
     LOG_SENSOR("    ", "Voltage Current Angle", this->channel_b_->voltage_current_angle);
     LOG_SENSOR("    ", "Apparent Energy", this->channel_b_->apparent_energy);
-#ifdef USE_BINARY_SENSOR
-    LOG_BINARY_SENSOR("    ", "No Load", this->channel_b_->no_load);
-#endif
     LOG_SENSOR("    ", "Reactive Energy", this->channel_b_->reactive_energy);
     ESP_LOGCONFIG(TAG,
                   "    Calibration:\n"
@@ -383,9 +338,6 @@ void ADE7880::dump_config() {
     LOG_SENSOR("    ", "Frequency", this->channel_c_->frequency);
     LOG_SENSOR("    ", "Voltage Current Angle", this->channel_c_->voltage_current_angle);
     LOG_SENSOR("    ", "Apparent Energy", this->channel_c_->apparent_energy);
-#ifdef USE_BINARY_SENSOR
-    LOG_BINARY_SENSOR("    ", "No Load", this->channel_c_->no_load);
-#endif
     LOG_SENSOR("    ", "Reactive Energy", this->channel_c_->reactive_energy);
     ESP_LOGCONFIG(TAG,
                   "    Calibration:\n"

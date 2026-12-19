@@ -1,6 +1,6 @@
 from esphome import pins
 import esphome.codegen as cg
-from esphome.components import binary_sensor, i2c, sensor
+from esphome.components import i2c, sensor
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ACTIVE_POWER,
@@ -34,7 +34,6 @@ from esphome.cpp_generator import MockObj
 from esphome.types import ConfigType
 
 DEPENDENCIES = ["i2c"]
-AUTO_LOAD = ["binary_sensor"]
 
 ade7880_ns = cg.esphome_ns.namespace("ade7880")
 ADE7880 = ade7880_ns.class_("ADE7880", cg.PollingComponent, i2c.I2CDevice)
@@ -47,8 +46,6 @@ CONF_IRQ1_PIN = "irq1_pin"
 CONF_POWER_GAIN = "power_gain"
 
 CONF_NEUTRAL = "neutral"
-CONF_NO_LOAD = "no_load"
-CONF_NO_LOAD_THRESHOLD = "no_load_threshold"
 CONF_CURRENT_PGA = "current_pga"
 CONF_NEUTRAL_PGA = "neutral_pga"
 CONF_VOLTAGE_PGA = "voltage_pga"
@@ -194,7 +191,6 @@ POWER_CHANNEL_SCHEMA = cv.Schema(
             ),
             key=CONF_NAME,
         ),
-        cv.Optional(CONF_NO_LOAD): binary_sensor.binary_sensor_schema(),
         cv.Optional(CONF_APPARENT_ENERGY): cv.maybe_simple_value(
             sensor.sensor_schema(
                 unit_of_measurement=UNIT_VOLT_AMPS_HOURS,
@@ -355,21 +351,8 @@ def process_channel_sensors(
 def preprocess_channels(config: ConfigType) -> ConfigType:
     """Preprocess channel configurations to add channel name prefix to sensor names."""
     for channel_key, _, sensor_types, _ in CHANNELS:
-        if channel_key != CONF_NEUTRAL:
-            sensor_types = (*sensor_types, CONF_NO_LOAD)
         process_channel_sensors(config, channel_key, sensor_types)
 
-    return config
-
-
-def validate_no_load(config: ConfigType) -> ConfigType:
-    """Check that the no-load sensors have a threshold to work with."""
-    has_sensor = any(
-        CONF_NO_LOAD in config.get(key, {})
-        for key in (CONF_PHASE_A, CONF_PHASE_B, CONF_PHASE_C)
-    )
-    if has_sensor and CONF_NO_LOAD_THRESHOLD not in config:
-        raise cv.Invalid(f"'{CONF_NO_LOAD}' needs '{CONF_NO_LOAD_THRESHOLD}' to be set")
     return config
 
 
@@ -384,7 +367,6 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_CURRENT_PGA, default=1): cv.one_of(*PGA_GAINS, int=True),
             cv.Optional(CONF_NEUTRAL_PGA, default=1): cv.one_of(*PGA_GAINS, int=True),
             cv.Optional(CONF_VOLTAGE_PGA, default=1): cv.one_of(*PGA_GAINS, int=True),
-            cv.Optional(CONF_NO_LOAD_THRESHOLD): cv.positive_float,
             cv.Optional(CONF_IRQ0_PIN): pins.internal_gpio_input_pin_schema,
             cv.Required(CONF_IRQ1_PIN): pins.internal_gpio_input_pin_schema,
             cv.Optional(CONF_RESET_PIN): pins.internal_gpio_output_pin_schema,
@@ -397,7 +379,6 @@ CONFIG_SCHEMA = cv.All(
     )
     .extend(cv.polling_component_schema("60s"))
     .extend(i2c.i2c_device_schema(0x38)),
-    validate_no_load,
 )
 
 
@@ -411,10 +392,6 @@ async def new_channel(
     sensors = sensor.sub_sensors(config)
     for sensor_type in sensor_types:
         await sensors(sensor_type, getattr(var, f"set_{sensor_type}"))
-
-    if no_load_conf := config.get(CONF_NO_LOAD):
-        no_load = await binary_sensor.new_binary_sensor(no_load_conf)
-        cg.add(var.set_no_load(no_load))
 
     calibration = config[CONF_CALIBRATION]
     for calib_type in calibration_types:
@@ -431,7 +408,6 @@ async def to_code(config: ConfigType) -> None:
     await cg.add_pin(var.set_reset_pin, config.get(CONF_RESET_PIN))
 
     cg.add(var.set_frequency(config[CONF_FREQUENCY]))
-    cg.add_optional(var.set_no_load_threshold, config.get(CONF_NO_LOAD_THRESHOLD))
     cg.add(
         var.set_gains(
             PGA_GAINS[config[CONF_CURRENT_PGA]],
