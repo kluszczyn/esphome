@@ -1,4 +1,4 @@
-from esphome import pins
+from esphome import automation, pins
 import esphome.codegen as cg
 from esphome.components import i2c, sensor
 import esphome.config_validation as cv
@@ -437,3 +437,42 @@ async def to_code(config: ConfigType) -> None:
                 )
             cg.add(chan.set_harmonic(index, harmonic))
         cg.add(var.set_harmonics(chan))
+
+
+GAIN_VALUE = cv.templatable(cv.one_of(*PGA_GAINS, int=True))
+ORDER_VALUE = cv.templatable(cv.int_range(min=2, max=63))
+CONF_ORDERS = ("order_1", "order_2", "order_3")
+
+automation.register_apply_action(
+    "ade7880.set_gains",
+    cv.Schema(
+        {
+            cv.GenerateID(): cv.use_id(ADE7880),
+            cv.Optional(CONF_CURRENT_PGA): GAIN_VALUE,
+            cv.Optional(CONF_NEUTRAL_PGA): GAIN_VALUE,
+            cv.Optional(CONF_VOLTAGE_PGA): GAIN_VALUE,
+        }
+    ),
+    automation.ApplyField(CONF_CURRENT_PGA, "set_gain(0, {})", cg.uint8),
+    automation.ApplyField(CONF_NEUTRAL_PGA, "set_gain(1, {})", cg.uint8),
+    automation.ApplyField(CONF_VOLTAGE_PGA, "set_gain(2, {})", cg.uint8),
+    automation.ApplyCall("apply_settings()"),
+)
+
+automation.register_apply_action(
+    "ade7880.set_harmonics",
+    cv.Schema(
+        {
+            cv.GenerateID(): cv.use_id(ADE7880),
+            cv.Optional(CONF_PHASE): cv.enum(HARMONIC_PHASES, lower=True),
+            cv.Optional(CONF_ORDERS[0]): ORDER_VALUE,
+            cv.Optional(CONF_ORDERS[1]): ORDER_VALUE,
+            cv.Optional(CONF_ORDERS[2]): ORDER_VALUE,
+        }
+    ),
+    automation.ApplyField(CONF_PHASE, "set_harmonics_phase({})", cg.uint8),
+    automation.ApplyField(CONF_ORDERS[0], "set_harmonic_order(0, {})", cg.uint8),
+    automation.ApplyField(CONF_ORDERS[1], "set_harmonic_order(1, {})", cg.uint8),
+    automation.ApplyField(CONF_ORDERS[2], "set_harmonic_order(2, {})", cg.uint8),
+    automation.ApplyCall("apply_settings()"),
+)

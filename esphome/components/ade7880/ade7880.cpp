@@ -104,6 +104,9 @@ void ADE7880::update_sensor_from_s16_register16_(sensor::Sensor *sensor, uint16_
 }
 
 void ADE7880::set_gains(uint8_t current_pga, uint8_t neutral_pga, uint8_t voltage_pga) {
+  this->pga_[0] = current_pga;
+  this->pga_[1] = neutral_pga;
+  this->pga_[2] = voltage_pga;
   this->gain_register_ = current_pga | (neutral_pga << GAIN_PGA2_SHIFT) | (voltage_pga << GAIN_PGA3_SHIFT);
   // Each PGA setting n multiplies the signal by 2^n, which scales the readings by the same factor
   const float current_gain = 1 << current_pga;
@@ -113,6 +116,51 @@ void ADE7880::set_gains(uint8_t current_pga, uint8_t neutral_pga, uint8_t voltag
   this->voltage_scale_ = VOLTAGE_LSB_PER_VOLT * voltage_gain;
   this->power_scale_ = POWER_LSB_PER_WATT * current_gain * voltage_gain;
   this->energy_scale_ = ENERGY_LSB_PER_WH * current_gain * voltage_gain;
+}
+
+void ADE7880::set_gain(uint8_t index, uint8_t gain) {
+  if (gain != 1 && gain != 2 && gain != 4) {
+    ESP_LOGW(TAG, "Gain %u is not 1, 2 or 4", gain);
+    return;
+  }
+  // Gain 1, 2 or 4 is the register field value 0, 1 or 2
+  this->set_gains(index == 0 ? gain >> 1 : this->pga_[0], index == 1 ? gain >> 1 : this->pga_[1],
+                  index == 2 ? gain >> 1 : this->pga_[2]);
+  this->settings_changed_ = true;
+}
+
+void ADE7880::set_harmonics_phase(uint8_t phase) {
+  if (this->harmonics_ == nullptr || phase > HARMONICS_NEUTRAL) {
+    ESP_LOGW(TAG, "Cannot select harmonics phase %u", phase);
+    return;
+  }
+  this->harmonics_->phase = phase;
+  this->settings_changed_ = true;
+}
+
+void ADE7880::set_harmonic_order(uint8_t index, uint8_t order) {
+  if (this->harmonics_ == nullptr || this->harmonics_->harmonics[index] == nullptr || order < 2 || order > 63) {
+    ESP_LOGW(TAG, "Cannot set harmonic %u to order %u", index + 1, order);
+    return;
+  }
+  for (uint8_t i = 0; i < HarmonicsChannel::MAX_HARMONICS; i++) {
+    auto *other = this->harmonics_->harmonics[i];
+    if (i != index && other != nullptr && other->order == order) {
+      ESP_LOGW(TAG, "Harmonic order %u is already used", order);
+      return;
+    }
+  }
+  this->harmonics_->harmonics[index]->order = order;
+  this->settings_changed_ = true;
+}
+
+void ADE7880::apply_settings() {
+  if (!this->settings_changed_) {
+    return;
+  }
+  this->settings_changed_ = false;
+  // The chip is configured only after a reset, so restart it with the new values
+  this->reset_device_();
 }
 
 void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register) {
@@ -172,21 +220,38 @@ void ADE7880::update_harmonics_() {
   // Distortion registers are signed 3.21 fixed point ratios
   auto to_percent = [](float val) { return val * 100.0f / HARMONIC_RATIO_ONE; };
 
-  this->update_sensor_from_s24zp_register16_(chan->fundamental_voltage, FVRMS,
-                                             [scale = this->voltage_scale_](float val) { return val / scale; });
-  this->update_sensor_from_s24zp_register16_(chan->fundamental_current, FIRMS,
-                                             [scale = this->current_scale_](float val) { return val / scale; });
-  const float harmonic_current_scale = chan->phase == HARMONICS_NEUTRAL ? this->neutral_scale_ : this->current_scale_;
-  // The fundamental power registers count four times as many steps per watt as the total power ones
-  const float fundamental_power_scale = this->power_scale_ * FUNDAMENTAL_POWER_FACTOR;
-  this->update_sensor_from_s24zp_register16_(chan->fundamental_active_power, FWATT,
-                                             [scale = fundamental_power_scale](float val) { return val / scale; });
-  this->update_sensor_from_s24zp_register16_(chan->fundamental_reactive_power, FVAR,
-                                             [scale = fundamental_power_scale](float val) { return val / scale; });
-  this->update_sensor_from_s24zp_register16_(chan->fundamental_apparent_power, FVA,
-                                             [scale = fundamental_power_scale](float val) { return val / scale; });
-  this->update_sensor_from_s24zp_register16_(chan->voltage_thd, VTHDN, to_percent);
-  this->update_sensor_from_s24zp_register16_(chan->current_thd, ITHDN, to_percent);
+  if (neutral) {
+    no_value(chan->fundamental_voltage);
+    no_value(chan->fundamental_current);
+    no_value(chan->fundamental_active_power);
+    no_value(chan->fundamental_reactive_power);
+    no_value(chan->fundamental_apparent_power);
+    no_value(chan->voltage_thd);
+    no_value(chan->current_thd);
+  } else {
+    this->update_sensor_from_s24zp_register16_(chan->fundamental_voltage, FVRMS,
+                                               [scale = this->voltage_scale_](float val) { return val / scale; });
+    this->update_sensor_from_s24zp_register16_(chan->fundamental_current, FIRMS,
+                                               [scale = this->current_scale_](float val) { return val / scale; });
+    const bool neutral = chan->phase == HARMONICS_NEUTRAL;
+    const float harmonic_current_scale = neutral ? this->neutral_scale_ : this->current_scale_;
+    // The neutral has no voltage, so everything that needs one has no value
+    auto no_value = [](sensor::Sensor *sens) {
+      if (sens != nullptr) {
+        sens->publish_state(NAN);
+      }
+    };
+    // The fundamental power registers count four times as many steps per watt as the total power ones
+    const float fundamental_power_scale = this->power_scale_ * FUNDAMENTAL_POWER_FACTOR;
+    this->update_sensor_from_s24zp_register16_(chan->fundamental_active_power, FWATT,
+                                               [scale = fundamental_power_scale](float val) { return val / scale; });
+    this->update_sensor_from_s24zp_register16_(chan->fundamental_reactive_power, FVAR,
+                                               [scale = fundamental_power_scale](float val) { return val / scale; });
+    this->update_sensor_from_s24zp_register16_(chan->fundamental_apparent_power, FVA,
+                                               [scale = fundamental_power_scale](float val) { return val / scale; });
+    this->update_sensor_from_s24zp_register16_(chan->voltage_thd, VTHDN, to_percent);
+    this->update_sensor_from_s24zp_register16_(chan->current_thd, ITHDN, to_percent);
+  }
 
   for (uint8_t i = 0; i < HarmonicsChannel::MAX_HARMONICS; i++) {
     auto *harmonic = chan->harmonics[i];
@@ -195,11 +260,16 @@ void ADE7880::update_harmonics_() {
     }
     // The X, Y and Z register blocks are laid out one after another
     const uint16_t base = HXVRMS + i * HARMONIC_BLOCK_SIZE;
-    this->update_sensor_from_s24zp_register16_(harmonic->voltage_rms, base,
-                                               [scale = this->voltage_scale_](float val) { return val / scale; });
+    if (neutral) {
+      no_value(harmonic->voltage_rms);
+      no_value(harmonic->voltage_distortion);
+    } else {
+      this->update_sensor_from_s24zp_register16_(harmonic->voltage_rms, base,
+                                                 [scale = this->voltage_scale_](float val) { return val / scale; });
+      this->update_sensor_from_s24zp_register16_(harmonic->voltage_distortion, base + HARMONIC_VHD_OFFSET, to_percent);
+    }
     this->update_sensor_from_s24zp_register16_(harmonic->current_rms, base + 1,
                                                [scale = harmonic_current_scale](float val) { return val / scale; });
-    this->update_sensor_from_s24zp_register16_(harmonic->voltage_distortion, base + HARMONIC_VHD_OFFSET, to_percent);
     this->update_sensor_from_s24zp_register16_(harmonic->current_distortion, base + HARMONIC_IHD_OFFSET, to_percent);
   }
 }

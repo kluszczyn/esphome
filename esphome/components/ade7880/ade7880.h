@@ -130,6 +130,12 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   void set_frequency(float frequency) { this->frequency_ = frequency; }
   // Each argument is the PGA setting 0, 1 or 2 for a gain of 1, 2 or 4
   void set_gains(uint8_t current_pga, uint8_t neutral_pga, uint8_t voltage_pga);
+  // Runtime changes, used by the actions. Nothing reaches the chip until apply_settings() restarts it.
+  // Index 0 = phase currents, 1 = neutral current, 2 = voltages; the gain is 1, 2 or 4.
+  void set_gain(uint8_t index, uint8_t gain);
+  void set_harmonics_phase(uint8_t phase);
+  void set_harmonic_order(uint8_t index, uint8_t order);
+  void apply_settings();
   void set_channel_n(NeutralChannel *channel) { this->channel_n_ = channel; }
   void set_channel_a(PowerChannel *channel) { this->channel_a_ = channel; }
   void set_channel_b(PowerChannel *channel) { this->channel_b_ = channel; }
@@ -156,7 +162,9 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   float power_scale_{100.0f};
   float energy_scale_{14400.0f};
   uint16_t gain_register_{0};
+  uint8_t pga_[3]{};
   uint8_t version_{0};
+  bool settings_changed_{false};
   NeutralChannel *channel_n_{nullptr};
   PowerChannel *channel_a_{nullptr};
   PowerChannel *channel_b_{nullptr};
