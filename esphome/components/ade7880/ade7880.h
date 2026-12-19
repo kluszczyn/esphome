@@ -71,15 +71,21 @@ struct TotalChannel {
   void set_active_power(sensor::Sensor *sens) { this->active_power = sens; }
   void set_apparent_power(sensor::Sensor *sens) { this->apparent_power = sens; }
   void set_active_energy(sensor::Sensor *sens) { this->active_energy = sens; }
+  void set_forward_active_energy(sensor::Sensor *sens) { this->forward_active_energy = sens; }
+  void set_reverse_active_energy(sensor::Sensor *sens) { this->reverse_active_energy = sens; }
   void set_apparent_energy(sensor::Sensor *sens) { this->apparent_energy = sens; }
   void set_reactive_energy(sensor::Sensor *sens) { this->reactive_energy = sens; }
 
   sensor::Sensor *active_power{nullptr};
   sensor::Sensor *apparent_power{nullptr};
   sensor::Sensor *active_energy{nullptr};
+  sensor::Sensor *forward_active_energy{nullptr};
+  sensor::Sensor *reverse_active_energy{nullptr};
   sensor::Sensor *apparent_energy{nullptr};
   sensor::Sensor *reactive_energy{nullptr};
   float active_energy_total{0};
+  float forward_active_energy_total{0};
+  float reverse_active_energy_total{0};
   float apparent_energy_total{0};
   float reactive_energy_total{0};
 };

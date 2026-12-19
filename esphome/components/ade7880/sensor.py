@@ -113,6 +113,8 @@ TOTAL_SENSOR_TYPES = (
     CONF_ACTIVE_POWER,
     CONF_APPARENT_POWER,
     CONF_ACTIVE_ENERGY,
+    CONF_FORWARD_ACTIVE_ENERGY,
+    CONF_REVERSE_ACTIVE_ENERGY,
     CONF_APPARENT_ENERGY,
     CONF_REACTIVE_ENERGY,
 )
@@ -147,6 +149,22 @@ TOTAL_SCHEMA = cv.Schema(
                 kind=sensor.ENERGY_WH,
                 accuracy_decimals=2,
                 state_class=STATE_CLASS_TOTAL,
+            ),
+            key=CONF_NAME,
+        ),
+        cv.Optional(CONF_FORWARD_ACTIVE_ENERGY): cv.maybe_simple_value(
+            sensor.sensor_schema(
+                kind=sensor.ENERGY_WH,
+                accuracy_decimals=2,
+                state_class=STATE_CLASS_TOTAL_INCREASING,
+            ),
+            key=CONF_NAME,
+        ),
+        cv.Optional(CONF_REVERSE_ACTIVE_ENERGY): cv.maybe_simple_value(
+            sensor.sensor_schema(
+                kind=sensor.ENERGY_WH,
+                accuracy_decimals=2,
+                state_class=STATE_CLASS_TOTAL_INCREASING,
             ),
             key=CONF_NAME,
         ),

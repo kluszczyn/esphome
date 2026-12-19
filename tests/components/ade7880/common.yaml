@@ -86,6 +86,8 @@ sensor:
       active_power: Total Active Power
       apparent_power: Total Apparent Power
       active_energy: Total Active Energy
+      forward_active_energy: Total Forward Active Energy
+      reverse_active_energy: Total Reverse Active Energy
       apparent_energy: Total Apparent Energy
       reactive_energy: Total Reactive Energy
 

@@ -218,6 +218,14 @@ void ADE7880::update_totals_() {
   if (total->active_energy != nullptr) {
     total->active_energy->publish_state(total->active_energy_total += this->sums_.active_energy);
   }
+  // Phases are netted first, so the sum of an import on one phase and an export on another is not counted twice
+  if (this->sums_.active_energy >= 0.0f) {
+    if (total->forward_active_energy != nullptr) {
+      total->forward_active_energy->publish_state(total->forward_active_energy_total += this->sums_.active_energy);
+    }
+  } else if (total->reverse_active_energy != nullptr) {
+    total->reverse_active_energy->publish_state(total->reverse_active_energy_total -= this->sums_.active_energy);
+  }
   if (total->apparent_energy != nullptr) {
     total->apparent_energy->publish_state(total->apparent_energy_total += this->sums_.apparent_energy);
   }
@@ -401,6 +409,8 @@ void ADE7880::dump_config() {
     LOG_SENSOR("    ", "Active Power", this->total_->active_power);
     LOG_SENSOR("    ", "Apparent Power", this->total_->apparent_power);
     LOG_SENSOR("    ", "Active Energy", this->total_->active_energy);
+    LOG_SENSOR("    ", "Forward Active Energy", this->total_->forward_active_energy);
+    LOG_SENSOR("    ", "Reverse Active Energy", this->total_->reverse_active_energy);
     LOG_SENSOR("    ", "Apparent Energy", this->total_->apparent_energy);
     LOG_SENSOR("    ", "Reactive Energy", this->total_->reactive_energy);
   }
