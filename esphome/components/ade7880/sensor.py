@@ -20,7 +20,6 @@ from esphome.const import (
     CONF_REVERSE_ACTIVE_ENERGY,
     CONF_VOLTAGE,
     CONF_VOLTAGE_GAIN,
-    DEVICE_CLASS_ENERGY,
     DEVICE_CLASS_POWER_FACTOR,
     STATE_CLASS_MEASUREMENT,
     STATE_CLASS_TOTAL,
@@ -239,9 +238,8 @@ POWER_CHANNEL_SCHEMA = cv.Schema(
         ),
         cv.Optional(CONF_REVERSE_ACTIVE_ENERGY): cv.maybe_simple_value(
             sensor.sensor_schema(
-                unit_of_measurement=UNIT_VOLT_AMPS_REACTIVE_HOURS,
+                kind=sensor.ENERGY_WH,
                 accuracy_decimals=2,
-                device_class=DEVICE_CLASS_ENERGY,
                 state_class=STATE_CLASS_TOTAL_INCREASING,
             ),
             key=CONF_NAME,
