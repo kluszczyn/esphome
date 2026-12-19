@@ -125,6 +125,8 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   void set_irq1_pin(InternalGPIOPin *pin) { this->irq1_pin_ = pin; }
   void set_reset_pin(InternalGPIOPin *pin) { this->reset_pin_ = pin; }
   void set_frequency(float frequency) { this->frequency_ = frequency; }
+  // Each argument is the PGA setting 0, 1 or 2 for a gain of 1, 2 or 4
+  void set_gains(uint8_t current_pga, uint8_t neutral_pga, uint8_t voltage_pga);
   void set_channel_n(NeutralChannel *channel) { this->channel_n_ = channel; }
   void set_channel_a(PowerChannel *channel) { this->channel_a_ = channel; }
   void set_channel_b(PowerChannel *channel) { this->channel_b_ = channel; }
@@ -145,6 +147,12 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   InternalGPIOPin *irq1_pin_{nullptr};
   InternalGPIOPin *reset_pin_{nullptr};
   float frequency_;
+  float current_scale_{100000.0f};
+  float neutral_scale_{100000.0f};
+  float voltage_scale_{10000.0f};
+  float power_scale_{100.0f};
+  float energy_scale_{14400.0f};
+  uint16_t gain_register_{0};
   NeutralChannel *channel_n_{nullptr};
   PowerChannel *channel_a_{nullptr};
   PowerChannel *channel_b_{nullptr};

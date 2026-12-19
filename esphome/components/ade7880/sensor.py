@@ -47,6 +47,12 @@ CONF_IRQ1_PIN = "irq1_pin"
 CONF_POWER_GAIN = "power_gain"
 
 CONF_NEUTRAL = "neutral"
+CONF_CURRENT_PGA = "current_pga"
+CONF_NEUTRAL_PGA = "neutral_pga"
+CONF_VOLTAGE_PGA = "voltage_pga"
+
+# Gain 1, 2 or 4 gives the GAIN register field value 0, 1 or 2
+PGA_GAINS = {1: 0, 2: 1, 4: 2}
 CONF_HARMONICS = "harmonics"
 CONF_ORDER = "order"
 CONF_PHASE = "phase"
@@ -250,6 +256,13 @@ def validate_harmonics(config: ConfigType) -> ConfigType:
                 raise cv.Invalid(
                     f"'{key}' is not available while the neutral is analyzed"
                 )
+        # The voltage registers hold the sum of the phase currents (ISUM) in this mode
+        for harmonic in config.get(CONF_HARMONICS, []):
+            for key in (CONF_VOLTAGE_RMS, CONF_VOLTAGE_DISTORTION):
+                if key in harmonic:
+                    raise cv.Invalid(
+                        f"'{key}' is not available while the neutral is analyzed"
+                    )
     orders = [harmonic[CONF_ORDER] for harmonic in config.get(CONF_HARMONICS, [])]
     if len(orders) != len(set(orders)):
         raise cv.Invalid("Each harmonic order can only be listed once")
@@ -339,6 +352,9 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_FREQUENCY, default="50Hz"): cv.All(
                 cv.frequency, cv.float_range(min=45.0, max=66.0)
             ),
+            cv.Optional(CONF_CURRENT_PGA, default=1): cv.one_of(*PGA_GAINS, int=True),
+            cv.Optional(CONF_NEUTRAL_PGA, default=1): cv.one_of(*PGA_GAINS, int=True),
+            cv.Optional(CONF_VOLTAGE_PGA, default=1): cv.one_of(*PGA_GAINS, int=True),
             cv.Optional(CONF_IRQ0_PIN): pins.internal_gpio_input_pin_schema,
             cv.Required(CONF_IRQ1_PIN): pins.internal_gpio_input_pin_schema,
             cv.Optional(CONF_RESET_PIN): pins.internal_gpio_output_pin_schema,
@@ -380,6 +396,13 @@ async def to_code(config: ConfigType) -> None:
     await cg.add_pin(var.set_reset_pin, config.get(CONF_RESET_PIN))
 
     cg.add(var.set_frequency(config[CONF_FREQUENCY]))
+    cg.add(
+        var.set_gains(
+            PGA_GAINS[config[CONF_CURRENT_PGA]],
+            PGA_GAINS[config[CONF_NEUTRAL_PGA]],
+            PGA_GAINS[config[CONF_VOLTAGE_PGA]],
+        )
+    )
 
     for channel_key, setter, sensor_types, calibration_types in CHANNELS:
         if channel := config.get(channel_key):

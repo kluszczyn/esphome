@@ -17,7 +17,10 @@ namespace esphome::ade7880 {
 
 ESPHOME_LOG_TAG(TAG, "ade7880");
 
-static constexpr float ENERGY_LSB_PER_UNIT = 14400.0f;
+static constexpr float CURRENT_LSB_PER_AMP = 100000.0f;
+static constexpr float VOLTAGE_LSB_PER_VOLT = 10000.0f;
+static constexpr float POWER_LSB_PER_WATT = 100.0f;
+static constexpr float ENERGY_LSB_PER_WH = 14400.0f;
 static constexpr float PERIOD_CLOCK_HZ = 256000.0f;
 static constexpr float HARMONIC_RATIO_ONE = 2097152.0f;  // 1.0 in the 3.21 signed format
 static constexpr uint16_t HARMONIC_BLOCK_SIZE = 8;
@@ -25,6 +28,9 @@ static constexpr uint16_t HARMONIC_VHD_OFFSET = 6;
 static constexpr uint16_t HARMONIC_IHD_OFFSET = 7;
 static constexpr uint16_t HCONFIG_DEFAULT = 0x0008;
 static constexpr uint8_t HCONFIG_HPHASE_SHIFT = 1;
+static constexpr uint8_t HARMONICS_NEUTRAL = 3;
+static constexpr uint16_t GAIN_PGA2_SHIFT = 3;
+static constexpr uint16_t GAIN_PGA3_SHIFT = 6;
 
 void IRAM_ATTR ADE7880Store::gpio_intr(ADE7880Store *arg) { arg->reset_done = true; }
 
@@ -96,6 +102,18 @@ void ADE7880::update_sensor_from_s16_register16_(sensor::Sensor *sensor, uint16_
   sensor->publish_state(f(val));
 }
 
+void ADE7880::set_gains(uint8_t current_pga, uint8_t neutral_pga, uint8_t voltage_pga) {
+  this->gain_register_ = current_pga | (neutral_pga << GAIN_PGA2_SHIFT) | (voltage_pga << GAIN_PGA3_SHIFT);
+  // Each PGA setting n multiplies the signal by 2^n, which scales the readings by the same factor
+  const float current_gain = 1 << current_pga;
+  const float voltage_gain = 1 << voltage_pga;
+  this->current_scale_ = CURRENT_LSB_PER_AMP * current_gain;
+  this->neutral_scale_ = CURRENT_LSB_PER_AMP * (1 << neutral_pga);
+  this->voltage_scale_ = VOLTAGE_LSB_PER_VOLT * voltage_gain;
+  this->power_scale_ = POWER_LSB_PER_WATT * current_gain * voltage_gain;
+  this->energy_scale_ = ENERGY_LSB_PER_WH * current_gain * voltage_gain;
+}
+
 void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register) {
   if (channel->forward_active_energy == nullptr && channel->reverse_active_energy == nullptr) {
     return;
@@ -104,7 +122,7 @@ void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register) 
   // The ADE7880 has no separate forward/reverse active energy accumulators. The xWATTHR registers
   // accumulate signed energy since the last read (positive = imported/forward, negative = exported/
   // reverse), so split the value by sign into the forward and reverse running totals.
-  float val = this->read_s32_register16_(a_register) / ENERGY_LSB_PER_UNIT;
+  float val = this->read_s32_register16_(a_register) / this->energy_scale_;
   if (val >= 0.0f) {
     if (channel->forward_active_energy != nullptr) {
       channel->forward_active_energy->publish_state(channel->forward_active_energy_total += val);
@@ -117,7 +135,8 @@ void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register) 
 }
 
 void ADE7880::update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs) {
-  this->update_sensor_from_s24zp_register16_(channel->reactive_power, regs.var, [](float val) { return val / 100.0f; });
+  this->update_sensor_from_s24zp_register16_(channel->reactive_power, regs.var,
+                                             [scale = this->power_scale_](float val) { return val / scale; });
 
   if (channel->frequency != nullptr) {
     // The period register counts in units of 1/256000 s, minus one
@@ -132,11 +151,11 @@ void ADE7880::update_phase_extras_(PowerChannel *channel, const PhaseRegisters &
 
   // Energy registers are signed and reset when read, like the active energy ones
   if (channel->apparent_energy != nullptr) {
-    channel->apparent_energy_total += this->read_s32_register16_(regs.vahr) / ENERGY_LSB_PER_UNIT;
+    channel->apparent_energy_total += this->read_s32_register16_(regs.vahr) / this->energy_scale_;
     channel->apparent_energy->publish_state(channel->apparent_energy_total);
   }
   if (channel->reactive_energy != nullptr) {
-    channel->reactive_energy_total += this->read_s32_register16_(regs.varhr) / ENERGY_LSB_PER_UNIT;
+    channel->reactive_energy_total += this->read_s32_register16_(regs.varhr) / this->energy_scale_;
     channel->reactive_energy->publish_state(channel->reactive_energy_total);
   }
 }
@@ -147,9 +166,10 @@ void ADE7880::update_harmonics_() {
   auto to_percent = [](float val) { return val * 100.0f / HARMONIC_RATIO_ONE; };
 
   this->update_sensor_from_s24zp_register16_(chan->fundamental_voltage, FVRMS,
-                                             [](float val) { return val / 10000.0f; });
+                                             [scale = this->voltage_scale_](float val) { return val / scale; });
   this->update_sensor_from_s24zp_register16_(chan->fundamental_current, FIRMS,
-                                             [](float val) { return val / 100000.0f; });
+                                             [scale = this->current_scale_](float val) { return val / scale; });
+  const float harmonic_current_scale = chan->phase == HARMONICS_NEUTRAL ? this->neutral_scale_ : this->current_scale_;
   this->update_sensor_from_s24zp_register16_(chan->voltage_thd, VTHDN, to_percent);
   this->update_sensor_from_s24zp_register16_(chan->current_thd, ITHDN, to_percent);
 
@@ -160,9 +180,10 @@ void ADE7880::update_harmonics_() {
     }
     // The X, Y and Z register blocks are laid out one after another
     const uint16_t base = HXVRMS + i * HARMONIC_BLOCK_SIZE;
-    this->update_sensor_from_s24zp_register16_(harmonic->voltage_rms, base, [](float val) { return val / 10000.0f; });
+    this->update_sensor_from_s24zp_register16_(harmonic->voltage_rms, base,
+                                               [scale = this->voltage_scale_](float val) { return val / scale; });
     this->update_sensor_from_s24zp_register16_(harmonic->current_rms, base + 1,
-                                               [](float val) { return val / 100000.0f; });
+                                               [scale = harmonic_current_scale](float val) { return val / scale; });
     this->update_sensor_from_s24zp_register16_(harmonic->voltage_distortion, base + HARMONIC_VHD_OFFSET, to_percent);
     this->update_sensor_from_s24zp_register16_(harmonic->current_distortion, base + HARMONIC_IHD_OFFSET, to_percent);
   }
@@ -177,15 +198,20 @@ void ADE7880::update() {
 
   if (this->channel_n_ != nullptr) {
     auto *chan = this->channel_n_;
-    this->update_sensor_from_s24zp_register16_(chan->current, NIRMS, [](float val) { return val / 100000.0f; });
+    this->update_sensor_from_s24zp_register16_(chan->current, NIRMS,
+                                               [scale = this->neutral_scale_](float val) { return val / scale; });
   }
 
   if (this->channel_a_ != nullptr) {
     auto *chan = this->channel_a_;
-    this->update_sensor_from_s24zp_register16_(chan->current, AIRMS, [](float val) { return val / 100000.0f; });
-    this->update_sensor_from_s24zp_register16_(chan->voltage, AVRMS, [](float val) { return val / 10000.0f; });
-    this->update_sensor_from_s24zp_register16_(chan->active_power, AWATT, [](float val) { return val / 100.0f; });
-    this->update_sensor_from_s24zp_register16_(chan->apparent_power, AVA, [](float val) { return val / 100.0f; });
+    this->update_sensor_from_s24zp_register16_(chan->current, AIRMS,
+                                               [scale = this->current_scale_](float val) { return val / scale; });
+    this->update_sensor_from_s24zp_register16_(chan->voltage, AVRMS,
+                                               [scale = this->voltage_scale_](float val) { return val / scale; });
+    this->update_sensor_from_s24zp_register16_(chan->active_power, AWATT,
+                                               [scale = this->power_scale_](float val) { return val / scale; });
+    this->update_sensor_from_s24zp_register16_(chan->apparent_power, AVA,
+                                               [scale = this->power_scale_](float val) { return val / scale; });
     this->update_sensor_from_s16_register16_(chan->power_factor, APF,
                                              [](float val) { return std::abs(val / -327.68f); });
     this->update_active_energy_(chan, AWATTHR);
@@ -194,10 +220,14 @@ void ADE7880::update() {
 
   if (this->channel_b_ != nullptr) {
     auto *chan = this->channel_b_;
-    this->update_sensor_from_s24zp_register16_(chan->current, BIRMS, [](float val) { return val / 100000.0f; });
-    this->update_sensor_from_s24zp_register16_(chan->voltage, BVRMS, [](float val) { return val / 10000.0f; });
-    this->update_sensor_from_s24zp_register16_(chan->active_power, BWATT, [](float val) { return val / 100.0f; });
-    this->update_sensor_from_s24zp_register16_(chan->apparent_power, BVA, [](float val) { return val / 100.0f; });
+    this->update_sensor_from_s24zp_register16_(chan->current, BIRMS,
+                                               [scale = this->current_scale_](float val) { return val / scale; });
+    this->update_sensor_from_s24zp_register16_(chan->voltage, BVRMS,
+                                               [scale = this->voltage_scale_](float val) { return val / scale; });
+    this->update_sensor_from_s24zp_register16_(chan->active_power, BWATT,
+                                               [scale = this->power_scale_](float val) { return val / scale; });
+    this->update_sensor_from_s24zp_register16_(chan->apparent_power, BVA,
+                                               [scale = this->power_scale_](float val) { return val / scale; });
     this->update_sensor_from_s16_register16_(chan->power_factor, BPF,
                                              [](float val) { return std::abs(val / -327.68f); });
     this->update_active_energy_(chan, BWATTHR);
@@ -206,10 +236,14 @@ void ADE7880::update() {
 
   if (this->channel_c_ != nullptr) {
     auto *chan = this->channel_c_;
-    this->update_sensor_from_s24zp_register16_(chan->current, CIRMS, [](float val) { return val / 100000.0f; });
-    this->update_sensor_from_s24zp_register16_(chan->voltage, CVRMS, [](float val) { return val / 10000.0f; });
-    this->update_sensor_from_s24zp_register16_(chan->active_power, CWATT, [](float val) { return val / 100.0f; });
-    this->update_sensor_from_s24zp_register16_(chan->apparent_power, CVA, [](float val) { return val / 100.0f; });
+    this->update_sensor_from_s24zp_register16_(chan->current, CIRMS,
+                                               [scale = this->current_scale_](float val) { return val / scale; });
+    this->update_sensor_from_s24zp_register16_(chan->voltage, CVRMS,
+                                               [scale = this->voltage_scale_](float val) { return val / scale; });
+    this->update_sensor_from_s24zp_register16_(chan->active_power, CWATT,
+                                               [scale = this->power_scale_](float val) { return val / scale; });
+    this->update_sensor_from_s24zp_register16_(chan->apparent_power, CVA,
+                                               [scale = this->power_scale_](float val) { return val / scale; });
     this->update_sensor_from_s16_register16_(chan->power_factor, CPF,
                                              [](float val) { return std::abs(val / -327.68f); });
     this->update_active_energy_(chan, CWATTHR);
@@ -226,8 +260,9 @@ void ADE7880::update() {
 void ADE7880::dump_config() {
   ESP_LOGCONFIG(TAG,
                 "ADE7880:\n"
-                "  Frequency: %.0f Hz",
-                this->frequency_);
+                "  Frequency: %.0f Hz\n"
+                "  Gain register: 0x%04X",
+                this->frequency_, this->gain_register_);
   LOG_PIN("  IRQ0  Pin: ", this->irq0_pin_);
   LOG_PIN("  IRQ1  Pin: ", this->irq1_pin_);
   LOG_PIN("  RESET Pin: ", this->reset_pin_);
@@ -355,7 +390,7 @@ void ADE7880::calibrate_s24zpse_reading_(uint16_t a_register, int32_t calibratio
 void ADE7880::init_device_() {
   this->write_u8_register16_(CONFIG2, CONFIG2_I2C_LOCK);
 
-  this->write_u16_register16_(GAIN, 0);
+  this->write_u16_register16_(GAIN, this->gain_register_);
 
   if (this->frequency_ > 55) {
     this->write_u16_register16_(COMPMODE, COMPMODE_DEFAULT | COMPMODE_SELFREQ);

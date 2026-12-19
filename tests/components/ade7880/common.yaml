@@ -5,6 +5,9 @@ sensor:
     irq1_pin: ${irq1_pin}
     reset_pin: ${reset_pin}
     frequency: 60Hz
+    current_pga: 2
+    neutral_pga: 1
+    voltage_pga: 1
     phase_a:
       name: Channel A
       voltage: Voltage
