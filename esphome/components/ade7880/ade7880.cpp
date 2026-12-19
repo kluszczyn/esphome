@@ -219,6 +219,14 @@ void ADE7880::update_harmonics_() {
   auto *chan = this->harmonics_;
   // Distortion registers are signed 3.21 fixed point ratios
   auto to_percent = [](float val) { return val * 100.0f / HARMONIC_RATIO_ONE; };
+  const bool neutral = chan->phase == HARMONICS_NEUTRAL;
+  const float harmonic_current_scale = neutral ? this->neutral_scale_ : this->current_scale_;
+  // The neutral has no voltage, so everything that needs one has no value
+  auto no_value = [](sensor::Sensor *sens) {
+    if (sens != nullptr) {
+      sens->publish_state(NAN);
+    }
+  };
 
   if (neutral) {
     no_value(chan->fundamental_voltage);
@@ -233,14 +241,6 @@ void ADE7880::update_harmonics_() {
                                                [scale = this->voltage_scale_](float val) { return val / scale; });
     this->update_sensor_from_s24zp_register16_(chan->fundamental_current, FIRMS,
                                                [scale = this->current_scale_](float val) { return val / scale; });
-    const bool neutral = chan->phase == HARMONICS_NEUTRAL;
-    const float harmonic_current_scale = neutral ? this->neutral_scale_ : this->current_scale_;
-    // The neutral has no voltage, so everything that needs one has no value
-    auto no_value = [](sensor::Sensor *sens) {
-      if (sens != nullptr) {
-        sens->publish_state(NAN);
-      }
-    };
     // The fundamental power registers count four times as many steps per watt as the total power ones
     const float fundamental_power_scale = this->power_scale_ * FUNDAMENTAL_POWER_FACTOR;
     this->update_sensor_from_s24zp_register16_(chan->fundamental_active_power, FWATT,
