@@ -57,6 +57,7 @@ CONF_ENERGY_UPDATE_INTERVAL = "energy_update_interval"
 CONF_TOTAL = "total"
 CONF_ACTIVE_ENERGY = "active_energy"
 CONF_ORDER = "order"
+CONF_ENABLED = "enabled"
 CONF_PHASE = "phase"
 CONF_FUNDAMENTAL_VOLTAGE = "fundamental_voltage"
 CONF_FUNDAMENTAL_CURRENT = "fundamental_current"
@@ -339,6 +340,7 @@ HARMONICS_SCHEMA = cv.All(
         {
             cv.GenerateID(): cv.declare_id(HarmonicsChannel),
             cv.Required(CONF_PHASE): cv.one_of(*HARMONIC_PHASES, lower=True),
+            cv.Optional(CONF_ENABLED, default=True): cv.boolean,
             cv.Optional(CONF_FUNDAMENTAL_VOLTAGE): cv.maybe_simple_value(
                 sensor.sensor_schema(kind=sensor.VOLTAGE, accuracy_decimals=2),
                 key=CONF_NAME,
@@ -504,6 +506,7 @@ async def to_code(config: ConfigType) -> None:
     if harmonics := config.get(CONF_HARMONICS):
         chan = cg.new_Pvariable(harmonics[CONF_ID])
         cg.add(chan.set_phase(HARMONIC_PHASES[harmonics[CONF_PHASE]]))
+        cg.add(chan.set_enabled(harmonics[CONF_ENABLED]))
         sensors = sensor.sub_sensors(harmonics)
         for sensor_type in HARMONICS_PHASE_ONLY:
             await sensors(sensor_type, getattr(chan, f"set_{sensor_type}"))
@@ -544,6 +547,7 @@ automation.register_apply_action(
     cv.Schema(
         {
             cv.GenerateID(): cv.use_id(ADE7880),
+            cv.Optional(CONF_ENABLED): cv.templatable(cv.boolean),
             cv.Optional(CONF_PHASE): cv.templatable(
                 cv.enum(HARMONIC_PHASES, lower=True)
             ),
@@ -552,6 +556,7 @@ automation.register_apply_action(
             cv.Optional(CONF_ORDERS[2]): ORDER_VALUE,
         }
     ),
+    automation.ApplyField(CONF_ENABLED, "set_harmonics_enabled({})", cg.bool_),
     automation.ApplyField(CONF_PHASE, "set_harmonics_phase({})", cg.uint8),
     automation.ApplyField(CONF_ORDERS[0], "set_harmonic_order(0, {})", cg.uint8),
     automation.ApplyField(CONF_ORDERS[1], "set_harmonic_order(1, {})", cg.uint8),

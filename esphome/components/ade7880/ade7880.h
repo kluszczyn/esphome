@@ -115,6 +115,7 @@ struct HarmonicsChannel {
   static constexpr uint8_t MAX_HARMONICS = 3;
 
   void set_phase(uint8_t val) { this->phase = val; }
+  void set_enabled(bool val) { this->enabled = val; }
   void set_fundamental_voltage(sensor::Sensor *sens) { this->fundamental_voltage = sens; }
   void set_fundamental_current(sensor::Sensor *sens) { this->fundamental_current = sens; }
   void set_fundamental_active_power(sensor::Sensor *sens) { this->fundamental_active_power = sens; }
@@ -133,6 +134,7 @@ struct HarmonicsChannel {
   sensor::Sensor *voltage_thd{nullptr};
   sensor::Sensor *current_thd{nullptr};
   uint8_t phase{0};  // HCONFIG HPHASE: 0 = A, 1 = B, 2 = C, 3 = neutral
+  bool enabled{true};
 };
 
 // Store data in a class that doesn't use multiple-inheritance (no vtables in flash!)
@@ -169,6 +171,7 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   // Index 0 = phase currents, 1 = neutral current, 2 = voltages; the gain is 1, 2 or 4.
   void set_gain(uint8_t index, uint8_t gain);
   void set_harmonics_phase(uint8_t phase);
+  void set_harmonics_enabled(bool enabled);
   void set_harmonic_order(uint8_t index, uint8_t order);
   void apply_settings();
   // Read the energy registers on their own schedule; 0 reads them with every update

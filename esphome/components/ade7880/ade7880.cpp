@@ -29,6 +29,7 @@ static constexpr uint16_t HARMONIC_VHD_OFFSET = 6;
 static constexpr uint16_t HARMONIC_IHD_OFFSET = 7;
 static constexpr uint16_t HCONFIG_DEFAULT = 0x0008;
 static constexpr uint8_t HCONFIG_HPHASE_SHIFT = 1;
+static constexpr uint16_t HCONFIG_HRATE_DISABLED = 0x00E0;  // HRATE = 111: harmonic calculations off
 static constexpr uint8_t HARMONICS_NEUTRAL = 3;
 static constexpr uint16_t GAIN_PGA2_SHIFT = 3;
 static constexpr uint16_t GAIN_PGA3_SHIFT = 6;
@@ -145,6 +146,36 @@ void ADE7880::set_harmonics_phase(uint8_t phase) {
   }
   this->harmonics_->phase = phase;
   this->settings_changed_ = true;
+}
+
+void ADE7880::set_harmonics_enabled(bool enabled) {
+  auto *chan = this->harmonics_;
+  if (chan == nullptr || chan->enabled == enabled) {
+    return;
+  }
+  chan->enabled = enabled;
+  this->settings_changed_ = true;
+  if (!enabled) {
+    // Nothing is read any more, so show that the old values are not current
+    for (auto *sens :
+         {chan->fundamental_voltage, chan->fundamental_current, chan->fundamental_active_power,
+          chan->fundamental_reactive_power, chan->fundamental_apparent_power, chan->voltage_thd, chan->current_thd}) {
+      if (sens != nullptr) {
+        sens->publish_state(NAN);
+      }
+    }
+    for (auto *harmonic : chan->harmonics) {
+      if (harmonic == nullptr) {
+        continue;
+      }
+      for (auto *sens :
+           {harmonic->voltage_rms, harmonic->current_rms, harmonic->voltage_distortion, harmonic->current_distortion}) {
+        if (sens != nullptr) {
+          sens->publish_state(NAN);
+        }
+      }
+    }
+  }
 }
 
 void ADE7880::set_harmonic_order(uint8_t index, uint8_t order) {
@@ -410,7 +441,7 @@ void ADE7880::update() {
     this->update_totals_();
   }
 
-  if (this->harmonics_ != nullptr) {
+  if (this->harmonics_ != nullptr && this->harmonics_->enabled) {
     this->update_harmonics_();
   }
 
@@ -520,7 +551,8 @@ void ADE7880::dump_config() {
 
   if (auto *chan = this->harmonics_; chan != nullptr) {
     static constexpr const char *PHASES[] = {"A", "B", "C", "Neutral"};
-    ESP_LOGCONFIG(TAG, "  Harmonics (analyzing %s):", PHASES[chan->phase]);
+    ESP_LOGCONFIG(TAG, "  Harmonics (analyzing %s, %s):", PHASES[chan->phase],
+                  chan->enabled ? LOG_STR_LITERAL("on") : LOG_STR_LITERAL("off"));
     LOG_SENSOR("    ", "Fundamental Voltage", chan->fundamental_voltage);
     LOG_SENSOR("    ", "Fundamental Current", chan->fundamental_current);
     LOG_SENSOR("    ", "Fundamental Active Power", chan->fundamental_active_power);
@@ -605,7 +637,11 @@ void ADE7880::init_device_() {
         this->write_u8_register16_(INDEX_REGISTERS[i], harmonic->order);
       }
     }
-    this->write_u16_register16_(HCONFIG, HCONFIG_DEFAULT | (this->harmonics_->phase << HCONFIG_HPHASE_SHIFT));
+    uint16_t hconfig = HCONFIG_DEFAULT | (this->harmonics_->phase << HCONFIG_HPHASE_SHIFT);
+    if (!this->harmonics_->enabled) {
+      hconfig |= HCONFIG_HRATE_DISABLED;
+    }
+    this->write_u16_register16_(HCONFIG, hconfig);
   }
 
   // write three default values to data memory RAM to flush the I2C write queue

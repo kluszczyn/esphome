@@ -99,6 +99,7 @@ interval:
           current_pga: 4
           voltage_pga: 2
       - ade7880.set_harmonics:
+          enabled: true
           phase: phase_b
           order_1: 5
           order_2: 7
