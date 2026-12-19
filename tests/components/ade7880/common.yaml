@@ -82,6 +82,13 @@ sensor:
         - order: 5
           current_rms: Current 5th Harmonic
 
+    total:
+      active_power: Total Active Power
+      apparent_power: Total Apparent Power
+      active_energy: Total Active Energy
+      apparent_energy: Total Apparent Energy
+      reactive_energy: Total Reactive Energy
+
 interval:
   - interval: 1h
     then:

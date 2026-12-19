@@ -39,6 +39,7 @@ ade7880_ns = cg.esphome_ns.namespace("ade7880")
 ADE7880 = ade7880_ns.class_("ADE7880", cg.PollingComponent, i2c.I2CDevice)
 NeutralChannel = ade7880_ns.struct("NeutralChannel")
 PowerChannel = ade7880_ns.struct("PowerChannel")
+TotalChannel = ade7880_ns.struct("TotalChannel")
 
 CONF_CURRENT_GAIN = "current_gain"
 CONF_IRQ0_PIN = "irq0_pin"
@@ -53,6 +54,8 @@ CONF_VOLTAGE_PGA = "voltage_pga"
 # Gain 1, 2 or 4 gives the GAIN register field value 0, 1 or 2
 PGA_GAINS = {1: 0, 2: 1, 4: 2}
 CONF_HARMONICS = "harmonics"
+CONF_TOTAL = "total"
+CONF_ACTIVE_ENERGY = "active_energy"
 CONF_ORDER = "order"
 CONF_PHASE = "phase"
 CONF_FUNDAMENTAL_VOLTAGE = "fundamental_voltage"
@@ -106,6 +109,13 @@ POWER_SENSOR_TYPES = (
     CONF_APPARENT_ENERGY,
     CONF_REACTIVE_ENERGY,
 )
+TOTAL_SENSOR_TYPES = (
+    CONF_ACTIVE_POWER,
+    CONF_APPARENT_POWER,
+    CONF_ACTIVE_ENERGY,
+    CONF_APPARENT_ENERGY,
+    CONF_REACTIVE_ENERGY,
+)
 POWER_CALIBRATION_TYPES = (
     CONF_CURRENT_GAIN,
     CONF_VOLTAGE_GAIN,
@@ -119,6 +129,44 @@ CHANNELS = (
     (CONF_PHASE_B, "set_channel_b", POWER_SENSOR_TYPES, POWER_CALIBRATION_TYPES),
     (CONF_PHASE_C, "set_channel_c", POWER_SENSOR_TYPES, POWER_CALIBRATION_TYPES),
     (CONF_NEUTRAL, "set_channel_n", (CONF_CURRENT,), (CONF_CURRENT_GAIN,)),
+)
+
+TOTAL_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(): cv.declare_id(TotalChannel),
+        cv.Optional(CONF_ACTIVE_POWER): cv.maybe_simple_value(
+            sensor.sensor_schema(kind=sensor.POWER, accuracy_decimals=1),
+            key=CONF_NAME,
+        ),
+        cv.Optional(CONF_APPARENT_POWER): cv.maybe_simple_value(
+            sensor.sensor_schema(kind=sensor.APPARENT_POWER, accuracy_decimals=1),
+            key=CONF_NAME,
+        ),
+        cv.Optional(CONF_ACTIVE_ENERGY): cv.maybe_simple_value(
+            sensor.sensor_schema(
+                kind=sensor.ENERGY_WH,
+                accuracy_decimals=2,
+                state_class=STATE_CLASS_TOTAL,
+            ),
+            key=CONF_NAME,
+        ),
+        cv.Optional(CONF_APPARENT_ENERGY): cv.maybe_simple_value(
+            sensor.sensor_schema(
+                unit_of_measurement=UNIT_VOLT_AMPS_HOURS,
+                accuracy_decimals=2,
+                state_class=STATE_CLASS_TOTAL,
+            ),
+            key=CONF_NAME,
+        ),
+        cv.Optional(CONF_REACTIVE_ENERGY): cv.maybe_simple_value(
+            sensor.sensor_schema(
+                unit_of_measurement=UNIT_VOLT_AMPS_REACTIVE_HOURS,
+                accuracy_decimals=2,
+                state_class=STATE_CLASS_TOTAL,
+            ),
+            key=CONF_NAME,
+        ),
+    }
 )
 
 NEUTRAL_CHANNEL_SCHEMA = cv.Schema(
@@ -375,6 +423,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_PHASE_C): POWER_CHANNEL_SCHEMA,
             cv.Optional(CONF_NEUTRAL): NEUTRAL_CHANNEL_SCHEMA,
             cv.Optional(CONF_HARMONICS): HARMONICS_SCHEMA,
+            cv.Optional(CONF_TOTAL): TOTAL_SCHEMA,
         }
     )
     .extend(cv.polling_component_schema("60s"))
@@ -420,6 +469,13 @@ async def to_code(config: ConfigType) -> None:
         if channel := config.get(channel_key):
             chan = await new_channel(channel, sensor_types, calibration_types)
             cg.add(getattr(var, setter)(chan))
+
+    if total := config.get(CONF_TOTAL):
+        chan = cg.new_Pvariable(total[CONF_ID])
+        sensors = sensor.sub_sensors(total)
+        for sensor_type in TOTAL_SENSOR_TYPES:
+            await sensors(sensor_type, getattr(chan, f"set_{sensor_type}"))
+        cg.add(var.set_total(chan))
 
     if harmonics := config.get(CONF_HARMONICS):
         chan = cg.new_Pvariable(harmonics[CONF_ID])

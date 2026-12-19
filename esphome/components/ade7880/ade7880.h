@@ -66,6 +66,33 @@ struct PowerChannel {
   float reactive_energy_total{0};
 };
 
+// Sums over the configured phases. The energy values are net: a phase that exports subtracts from the total.
+struct TotalChannel {
+  void set_active_power(sensor::Sensor *sens) { this->active_power = sens; }
+  void set_apparent_power(sensor::Sensor *sens) { this->apparent_power = sens; }
+  void set_active_energy(sensor::Sensor *sens) { this->active_energy = sens; }
+  void set_apparent_energy(sensor::Sensor *sens) { this->apparent_energy = sens; }
+  void set_reactive_energy(sensor::Sensor *sens) { this->reactive_energy = sens; }
+
+  sensor::Sensor *active_power{nullptr};
+  sensor::Sensor *apparent_power{nullptr};
+  sensor::Sensor *active_energy{nullptr};
+  sensor::Sensor *apparent_energy{nullptr};
+  sensor::Sensor *reactive_energy{nullptr};
+  float active_energy_total{0};
+  float apparent_energy_total{0};
+  float reactive_energy_total{0};
+};
+
+// What the phases added up to during one update
+struct PhaseSums {
+  float active_power{0};
+  float apparent_power{0};
+  float active_energy{0};
+  float apparent_energy{0};
+  float reactive_energy{0};
+};
+
 struct Harmonic {
   void set_order(uint8_t val) { this->order = val; }
   void set_voltage_rms(sensor::Sensor *sens) { this->voltage_rms = sens; }
@@ -141,6 +168,7 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   void set_channel_b(PowerChannel *channel) { this->channel_b_ = channel; }
   void set_channel_c(PowerChannel *channel) { this->channel_c_ = channel; }
   void set_harmonics(HarmonicsChannel *channel) { this->harmonics_ = channel; }
+  void set_total(TotalChannel *channel) { this->total_ = channel; }
 
   void setup() override;
 
@@ -170,6 +198,8 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   PowerChannel *channel_b_{nullptr};
   PowerChannel *channel_c_{nullptr};
   HarmonicsChannel *harmonics_{nullptr};
+  TotalChannel *total_{nullptr};
+  PhaseSums sums_{};
 
   void calibrate_s10zp_reading_(uint16_t a_register, int16_t calibration);
   void calibrate_s24zpse_reading_(uint16_t a_register, int32_t calibration);
@@ -183,7 +213,9 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   template<typename F> void update_sensor_from_s16_register16_(sensor::Sensor *sensor, uint16_t a_register, F &&f);
 
   void update_active_energy_(PowerChannel *channel, uint16_t a_register);
+  void update_active_power_(PowerChannel *channel, uint16_t a_register);
   void update_apparent_power_(PowerChannel *channel, uint16_t a_register);
+  void update_totals_();
   void update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs);
 
   void update_harmonics_();

@@ -164,7 +164,8 @@ void ADE7880::apply_settings() {
 }
 
 void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register) {
-  if (channel->forward_active_energy == nullptr && channel->reverse_active_energy == nullptr) {
+  if (channel->forward_active_energy == nullptr && channel->reverse_active_energy == nullptr &&
+      this->total_ == nullptr) {
     return;
   }
 
@@ -172,6 +173,7 @@ void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register) 
   // accumulate signed energy since the last read (positive = imported/forward, negative = exported/
   // reverse), so split the value by sign into the forward and reverse running totals.
   float val = this->read_s32_register16_(a_register) / this->energy_scale_;
+  this->sums_.active_energy += val;
   if (val >= 0.0f) {
     if (channel->forward_active_energy != nullptr) {
       channel->forward_active_energy->publish_state(channel->forward_active_energy_total += val);
@@ -183,9 +185,45 @@ void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register) 
   }
 }
 
+void ADE7880::update_active_power_(PowerChannel *channel, uint16_t a_register) {
+  if (channel->active_power == nullptr && this->total_ == nullptr) {
+    return;
+  }
+  const float power = this->read_s24zp_register16_(a_register) / this->power_scale_;
+  this->sums_.active_power += power;
+  if (channel->active_power != nullptr) {
+    channel->active_power->publish_state(power);
+  }
+}
+
 void ADE7880::update_apparent_power_(PowerChannel *channel, uint16_t a_register) {
-  this->update_sensor_from_s24zp_register16_(channel->apparent_power, a_register,
-                                             [scale = this->power_scale_](float val) { return val / scale; });
+  if (channel->apparent_power == nullptr && this->total_ == nullptr) {
+    return;
+  }
+  const float power = this->read_s24zp_register16_(a_register) / this->power_scale_;
+  this->sums_.apparent_power += power;
+  if (channel->apparent_power != nullptr) {
+    channel->apparent_power->publish_state(power);
+  }
+}
+
+void ADE7880::update_totals_() {
+  auto *total = this->total_;
+  if (total->active_power != nullptr) {
+    total->active_power->publish_state(this->sums_.active_power);
+  }
+  if (total->apparent_power != nullptr) {
+    total->apparent_power->publish_state(this->sums_.apparent_power);
+  }
+  if (total->active_energy != nullptr) {
+    total->active_energy->publish_state(total->active_energy_total += this->sums_.active_energy);
+  }
+  if (total->apparent_energy != nullptr) {
+    total->apparent_energy->publish_state(total->apparent_energy_total += this->sums_.apparent_energy);
+  }
+  if (total->reactive_energy != nullptr) {
+    total->reactive_energy->publish_state(total->reactive_energy_total += this->sums_.reactive_energy);
+  }
 }
 
 void ADE7880::update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs) {
@@ -205,13 +243,19 @@ void ADE7880::update_phase_extras_(PowerChannel *channel, const PhaseRegisters &
   }
 
   // Energy registers are signed and reset when read, like the active energy ones
-  if (channel->apparent_energy != nullptr) {
-    channel->apparent_energy_total += this->read_s32_register16_(regs.vahr) / this->energy_scale_;
-    channel->apparent_energy->publish_state(channel->apparent_energy_total);
+  if (channel->apparent_energy != nullptr || this->total_ != nullptr) {
+    const float energy = this->read_s32_register16_(regs.vahr) / this->energy_scale_;
+    this->sums_.apparent_energy += energy;
+    if (channel->apparent_energy != nullptr) {
+      channel->apparent_energy->publish_state(channel->apparent_energy_total += energy);
+    }
   }
-  if (channel->reactive_energy != nullptr) {
-    channel->reactive_energy_total += this->read_s32_register16_(regs.varhr) / this->energy_scale_;
-    channel->reactive_energy->publish_state(channel->reactive_energy_total);
+  if (channel->reactive_energy != nullptr || this->total_ != nullptr) {
+    const float energy = this->read_s32_register16_(regs.varhr) / this->energy_scale_;
+    this->sums_.reactive_energy += energy;
+    if (channel->reactive_energy != nullptr) {
+      channel->reactive_energy->publish_state(channel->reactive_energy_total += energy);
+    }
   }
 }
 
@@ -280,6 +324,7 @@ void ADE7880::update() {
   }
 
   auto start = millis();
+  this->sums_ = {};
 
   if (this->channel_n_ != nullptr) {
     auto *chan = this->channel_n_;
@@ -293,8 +338,7 @@ void ADE7880::update() {
                                                [scale = this->current_scale_](float val) { return val / scale; });
     this->update_sensor_from_s24zp_register16_(chan->voltage, AVRMS,
                                                [scale = this->voltage_scale_](float val) { return val / scale; });
-    this->update_sensor_from_s24zp_register16_(chan->active_power, AWATT,
-                                               [scale = this->power_scale_](float val) { return val / scale; });
+    this->update_active_power_(chan, AWATT);
     this->update_apparent_power_(chan, AVA);
     this->update_sensor_from_s16_register16_(chan->power_factor, APF,
                                              [](float val) { return std::abs(val / -327.68f); });
@@ -308,8 +352,7 @@ void ADE7880::update() {
                                                [scale = this->current_scale_](float val) { return val / scale; });
     this->update_sensor_from_s24zp_register16_(chan->voltage, BVRMS,
                                                [scale = this->voltage_scale_](float val) { return val / scale; });
-    this->update_sensor_from_s24zp_register16_(chan->active_power, BWATT,
-                                               [scale = this->power_scale_](float val) { return val / scale; });
+    this->update_active_power_(chan, BWATT);
     this->update_apparent_power_(chan, BVA);
     this->update_sensor_from_s16_register16_(chan->power_factor, BPF,
                                              [](float val) { return std::abs(val / -327.68f); });
@@ -323,13 +366,16 @@ void ADE7880::update() {
                                                [scale = this->current_scale_](float val) { return val / scale; });
     this->update_sensor_from_s24zp_register16_(chan->voltage, CVRMS,
                                                [scale = this->voltage_scale_](float val) { return val / scale; });
-    this->update_sensor_from_s24zp_register16_(chan->active_power, CWATT,
-                                               [scale = this->power_scale_](float val) { return val / scale; });
+    this->update_active_power_(chan, CWATT);
     this->update_apparent_power_(chan, CVA);
     this->update_sensor_from_s16_register16_(chan->power_factor, CPF,
                                              [](float val) { return std::abs(val / -327.68f); });
     this->update_active_energy_(chan, CWATTHR);
     this->update_phase_extras_(chan, {CVAHR, CFVARHR, CPERIOD, ANGLE2});
+  }
+
+  if (this->total_ != nullptr) {
+    this->update_totals_();
   }
 
   if (this->harmonics_ != nullptr) {
@@ -349,6 +395,15 @@ void ADE7880::dump_config() {
   LOG_PIN("  IRQ0  Pin: ", this->irq0_pin_);
   LOG_PIN("  IRQ1  Pin: ", this->irq1_pin_);
   LOG_PIN("  RESET Pin: ", this->reset_pin_);
+
+  if (this->total_ != nullptr) {
+    ESP_LOGCONFIG(TAG, "  Total:");
+    LOG_SENSOR("    ", "Active Power", this->total_->active_power);
+    LOG_SENSOR("    ", "Apparent Power", this->total_->apparent_power);
+    LOG_SENSOR("    ", "Active Energy", this->total_->active_energy);
+    LOG_SENSOR("    ", "Apparent Energy", this->total_->apparent_energy);
+    LOG_SENSOR("    ", "Reactive Energy", this->total_->reactive_energy);
+  }
 
   if (this->channel_a_ != nullptr) {
     ESP_LOGCONFIG(TAG, "  Phase A:");
