@@ -217,8 +217,18 @@ constexpr uint16_t HZ_REG = 0xEA0A;
 constexpr uint16_t LPOILVL = 0xEC00;
 constexpr uint16_t CONFIG2 = 0xEC01;
 
+// STATUS0 Register Bits: active power of phase A, B, C changed sign
+constexpr uint32_t STATUS0_REVAP_ALL = (7 << 6);
+
 // STATUS1 Register Bits
 constexpr uint32_t STATUS1_RSTDONE = (1 << 15);
+constexpr uint32_t STATUS1_SAG = (1 << 16);
+constexpr uint32_t STATUS1_OV = (1 << 18);
+
+// PHSTATUS Register Bits: three bits, one per phase, starting at these shifts
+constexpr uint8_t PHSTATUS_OVPHASE_SHIFT = 9;
+constexpr uint8_t PHSTATUS_VSPHASE_SHIFT = 12;
+// PHSIGN Register Bits: active power of phase A, B, C is negative, one bit per phase from bit 0
 
 // CONFIG Register Bits
 constexpr uint16_t CONFIG_SWRST = (1 << 7);

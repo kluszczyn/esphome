@@ -11,6 +11,7 @@
 #include "ade7880_registers.h"
 #include "esphome/core/log.h"
 
+#include <algorithm>
 #include <cinttypes>
 
 namespace esphome::ade7880 {
@@ -31,6 +32,12 @@ static constexpr uint16_t HCONFIG_DEFAULT = 0x0008;
 static constexpr uint8_t HCONFIG_HPHASE_SHIFT = 1;
 static constexpr uint16_t HCONFIG_HRATE_DISABLED = 0x00E0;  // HRATE = 111: harmonic calculations off
 static constexpr uint8_t HARMONICS_NEUTRAL = 3;
+static constexpr uint32_t OVERVOLTAGE_ID_BASE = 0;  // 0 to 2, one per phase
+static constexpr uint32_t ALERT_LEVELS_ID = 3;
+static constexpr uint32_t OVERVOLTAGE_HOLD_MS = 2000;
+static constexpr float SQRT_TWO = 1.41421356f;
+static constexpr float VOLTAGE_GAIN_ONE = 8388608.0f;  // 2^23: the voltage gain registers add this fraction of 1
+static constexpr float LEVEL_FULL_SCALE = 5326737.0f;  // the largest value the ADC output reaches
 static constexpr uint16_t GAIN_PGA2_SHIFT = 3;
 static constexpr uint16_t GAIN_PGA3_SHIFT = 6;
 
@@ -41,6 +48,7 @@ static void publish_if_set(sensor::Sensor *sens, float value) {
 }
 
 void IRAM_ATTR ADE7880Store::gpio_intr(ADE7880Store *arg) { arg->reset_done = true; }
+void IRAM_ATTR ADE7880Store::gpio_intr0(ADE7880Store *arg) { arg->irq0_fired = true; }
 
 void ADE7880::setup() {
   if (this->energy_interval_ != 0) {
@@ -48,6 +56,7 @@ void ADE7880::setup() {
   }
   if (this->irq0_pin_ != nullptr) {
     this->irq0_pin_->setup();
+    this->irq0_pin_->attach_interrupt(ADE7880Store::gpio_intr0, &this->store_, gpio::INTERRUPT_FALLING_EDGE);
   }
   this->irq1_pin_->setup();
   if (this->reset_pin_ != nullptr) {
@@ -80,17 +89,112 @@ void ADE7880::setup() {
 }
 
 void ADE7880::loop() {
-  // check for completion of a reset cycle
-  if (!this->store_.reset_done) {
+  if (this->store_.reset_pending) {
+    // check for completion of a reset cycle
+    if (!this->store_.reset_done) {
+      return;
+    }
+    ESP_LOGD(TAG, "Acknowledging RSTDONE");
+    this->write_u32_register16_(STATUS0, 0xFFFFFFFF);
+    this->write_u32_register16_(STATUS1, 0xFFFFFFFF);
+    this->init_device_();
+    this->store_.reset_done = false;
+    this->store_.irq0_fired = false;
+    this->store_.reset_pending = false;
     return;
   }
 
-  ESP_LOGD(TAG, "Acknowledging RSTDONE");
-  this->write_u32_register16_(STATUS0, 0xFFFF);
-  this->write_u32_register16_(STATUS1, 0xFFFF);
-  this->init_device_();
+  const bool irq1 = this->store_.reset_done;
+  const bool irq0 = this->store_.irq0_fired;
+  if (!irq0 && !irq1) {
+    return;
+  }
   this->store_.reset_done = false;
-  this->store_.reset_pending = false;
+  this->store_.irq0_fired = false;
+  if ((this->mask0_ | this->mask1_) != 0) {
+    this->handle_interrupts_();
+  }
+}
+
+void ADE7880::handle_interrupts_() {
+  const uint32_t status0 = this->read_u32_register16_(STATUS0) & this->mask0_;
+  const uint32_t status1 = this->read_u32_register16_(STATUS1) & this->mask1_;
+  // The phase of an event is only readable until the event is acknowledged, so read it first
+  const uint16_t phstatus = this->read_u16_register16_(PHSTATUS);
+  const uint16_t phsign = this->read_u16_register16_(PHSIGN);
+  if (status0 != 0) {
+    this->write_u32_register16_(STATUS0, status0);
+  }
+  if (status1 != 0) {
+    this->write_u32_register16_(STATUS1, status1);
+  }
+
+  this->update_alert_levels_(phstatus, phsign);
+#ifdef USE_BINARY_SENSOR
+  if ((status1 & STATUS1_OV) != 0) {
+    PowerChannel *channels[] = {this->channel_a_, this->channel_b_, this->channel_c_};
+    for (uint8_t i = 0; i < 3; i++) {
+      if (channels[i] == nullptr || channels[i]->overvoltage == nullptr ||
+          (phstatus & (1 << (PHSTATUS_OVPHASE_SHIFT + i))) == 0) {
+        continue;
+      }
+      // The chip reports only the moment the level is crossed, so keep the sensor on a little longer
+      channels[i]->overvoltage->publish_state(true);
+      this->set_timeout(OVERVOLTAGE_ID_BASE + i, OVERVOLTAGE_HOLD_MS,
+                        [channel = channels[i]]() { channel->overvoltage->publish_state(false); });
+    }
+  }
+#endif
+
+  // A new event during the handling above keeps the pin low without a new edge
+  if ((status0 | status1) != 0) {
+    if (this->irq0_pin_ != nullptr && !this->irq0_pin_->digital_read()) {
+      this->store_.irq0_fired = true;
+    }
+    if (!this->irq1_pin_->digital_read()) {
+      this->store_.reset_done = true;
+    }
+  }
+}
+
+void ADE7880::update_alert_levels_(uint16_t phstatus, uint16_t phsign) {
+#ifdef USE_BINARY_SENSOR
+  PowerChannel *channels[] = {this->channel_a_, this->channel_b_, this->channel_c_};
+  for (uint8_t i = 0; i < 3; i++) {
+    if (channels[i] == nullptr) {
+      continue;
+    }
+    if (channels[i]->sag != nullptr) {
+      channels[i]->sag->publish_state((phstatus & (1 << (PHSTATUS_VSPHASE_SHIFT + i))) != 0);
+    }
+    if (channels[i]->exporting != nullptr) {
+      channels[i]->exporting->publish_state((phsign & (1 << i)) != 0);
+    }
+  }
+#endif
+}
+
+void ADE7880::poll_alert_levels_() {
+  if (this->store_.reset_pending || (this->mask0_ | this->mask1_) == 0) {
+    return;
+  }
+  this->update_alert_levels_(this->read_u16_register16_(PHSTATUS), this->read_u16_register16_(PHSIGN));
+}
+
+// Level register value for a voltage. The sag and overvoltage comparators work on the peak of the signal
+// before the voltage gain calibration, so undo the gain of the configured phases (their average)
+uint32_t ADE7880::level_for_volts_(float volts) const {
+  float gain_sum = 0;
+  uint8_t count = 0;
+  for (auto *channel : {this->channel_a_, this->channel_b_, this->channel_c_}) {
+    if (channel != nullptr) {
+      gain_sum += 1.0f + channel->voltage_gain_calibration / VOLTAGE_GAIN_ONE;
+      count++;
+    }
+  }
+  const float gain = count != 0 ? gain_sum / count : 1.0f;
+  const float level = volts * this->voltage_scale_ * SQRT_TWO / gain;
+  return static_cast<uint32_t>(std::min(level, LEVEL_FULL_SCALE));
 }
 
 template<typename F>
@@ -437,6 +541,8 @@ void ADE7880::update() {
     this->update_phase_extras_(chan, {CPERIOD, ANGLE2});
   }
 
+  this->poll_alert_levels_();
+
   if (this->total_ != nullptr) {
     this->update_totals_();
   }
@@ -456,6 +562,12 @@ void ADE7880::dump_config() {
                 "  Energy update interval: %" PRIu32 " ms (0 = with every update)\n"
                 "  Die version: %u",
                 this->frequency_, this->gain_register_, this->energy_interval_, this->version_);
+  if (this->sag_voltage_ > 0.0f) {
+    ESP_LOGCONFIG(TAG, "  Sag below %.0f V for %u half cycles", this->sag_voltage_, this->sag_cycles_);
+  }
+  if (this->overvoltage_voltage_ > 0.0f) {
+    ESP_LOGCONFIG(TAG, "  Overvoltage above %.0f V", this->overvoltage_voltage_);
+  }
   LOG_PIN("  IRQ0  Pin: ", this->irq0_pin_);
   LOG_PIN("  IRQ1  Pin: ", this->irq1_pin_);
   LOG_PIN("  RESET Pin: ", this->reset_pin_);
@@ -476,6 +588,11 @@ void ADE7880::dump_config() {
     LOG_SENSOR("    ", "Current", this->channel_a_->current);
     LOG_SENSOR("    ", "Voltage", this->channel_a_->voltage);
     LOG_SENSOR("    ", "Active Power", this->channel_a_->active_power);
+#ifdef USE_BINARY_SENSOR
+    LOG_BINARY_SENSOR("    ", "Sag", this->channel_a_->sag);
+    LOG_BINARY_SENSOR("    ", "Overvoltage", this->channel_a_->overvoltage);
+    LOG_BINARY_SENSOR("    ", "Exporting", this->channel_a_->exporting);
+#endif
     LOG_SENSOR("    ", "Apparent Power", this->channel_a_->apparent_power);
     LOG_SENSOR("    ", "Power Factor", this->channel_a_->power_factor);
     LOG_SENSOR("    ", "Forward Active Energy", this->channel_a_->forward_active_energy);
@@ -499,6 +616,11 @@ void ADE7880::dump_config() {
     LOG_SENSOR("    ", "Current", this->channel_b_->current);
     LOG_SENSOR("    ", "Voltage", this->channel_b_->voltage);
     LOG_SENSOR("    ", "Active Power", this->channel_b_->active_power);
+#ifdef USE_BINARY_SENSOR
+    LOG_BINARY_SENSOR("    ", "Sag", this->channel_b_->sag);
+    LOG_BINARY_SENSOR("    ", "Overvoltage", this->channel_b_->overvoltage);
+    LOG_BINARY_SENSOR("    ", "Exporting", this->channel_b_->exporting);
+#endif
     LOG_SENSOR("    ", "Apparent Power", this->channel_b_->apparent_power);
     LOG_SENSOR("    ", "Power Factor", this->channel_b_->power_factor);
     LOG_SENSOR("    ", "Forward Active Energy", this->channel_b_->forward_active_energy);
@@ -522,6 +644,11 @@ void ADE7880::dump_config() {
     LOG_SENSOR("    ", "Current", this->channel_c_->current);
     LOG_SENSOR("    ", "Voltage", this->channel_c_->voltage);
     LOG_SENSOR("    ", "Active Power", this->channel_c_->active_power);
+#ifdef USE_BINARY_SENSOR
+    LOG_BINARY_SENSOR("    ", "Sag", this->channel_c_->sag);
+    LOG_BINARY_SENSOR("    ", "Overvoltage", this->channel_c_->overvoltage);
+    LOG_BINARY_SENSOR("    ", "Exporting", this->channel_c_->exporting);
+#endif
     LOG_SENSOR("    ", "Apparent Power", this->channel_c_->apparent_power);
     LOG_SENSOR("    ", "Power Factor", this->channel_c_->power_factor);
     LOG_SENSOR("    ", "Forward Active Energy", this->channel_c_->forward_active_energy);
@@ -644,6 +771,33 @@ void ADE7880::init_device_() {
     this->write_u16_register16_(HCONFIG, hconfig);
   }
 
+  this->mask0_ = 0;
+  this->mask1_ = 0;
+#ifdef USE_BINARY_SENSOR
+  for (auto *channel : {this->channel_a_, this->channel_b_, this->channel_c_}) {
+    if (channel == nullptr) {
+      continue;
+    }
+    if (channel->sag != nullptr) {
+      this->mask1_ |= STATUS1_SAG;
+    }
+    if (channel->overvoltage != nullptr) {
+      this->mask1_ |= STATUS1_OV;
+    }
+    if (channel->exporting != nullptr) {
+      this->mask0_ |= STATUS0_REVAP_ALL;
+    }
+  }
+#endif
+  if ((this->mask1_ & STATUS1_SAG) != 0) {
+    // Writing the cycle count after the level makes the first result cover a full count
+    this->write_u32_register16_(SAGLVL, this->level_for_volts_(this->sag_voltage_));
+    this->write_u8_register16_(SAGCYC, this->sag_cycles_);
+  }
+  if ((this->mask1_ & STATUS1_OV) != 0) {
+    this->write_u32_register16_(OVLVL, this->level_for_volts_(this->overvoltage_voltage_));
+  }
+
   // write three default values to data memory RAM to flush the I2C write queue
   this->write_s32_register16_(VLEVEL, 0);
   this->write_s32_register16_(VLEVEL, 0);
@@ -652,9 +806,20 @@ void ADE7880::init_device_() {
   this->write_u8_register16_(DSPWP_SEL, DSPWP_SEL_SET);
   this->write_u8_register16_(DSPWP_SET, DSPWP_SET_RO);
   this->write_u16_register16_(RUN, RUN_ENABLE);
+
+  // Interrupts are enabled only now, so nothing from the start-up reaches the pins
+  if (this->mask0_ != 0) {
+    this->write_u32_register16_(MASK0, this->mask0_);
+  }
+  if (this->mask1_ != 0) {
+    this->write_u32_register16_(MASK1, this->mask1_);
+  }
+  // The levels are known once the DSP has run for a while
+  this->set_timeout(ALERT_LEVELS_ID, 1000, [this]() { this->poll_alert_levels_(); });
 }
 
 void ADE7880::reset_device_() {
+  this->store_.reset_done = false;
   if (this->reset_pin_ != nullptr) {
     ESP_LOGD(TAG, "Reset device using RESET pin");
     pulse_reset(this->reset_pin_, {.low_ms = 1});

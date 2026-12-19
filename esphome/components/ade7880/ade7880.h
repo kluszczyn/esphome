@@ -13,6 +13,9 @@
 #include "esphome/core/hal.h"
 #include "esphome/components/i2c/i2c.h"
 #include "esphome/components/sensor/sensor.h"
+#ifdef USE_BINARY_SENSOR
+#include "esphome/components/binary_sensor/binary_sensor.h"
+#endif
 
 #include "ade7880_registers.h"
 
@@ -37,6 +40,11 @@ struct PowerChannel {
   void set_voltage_current_angle(sensor::Sensor *sens) { this->voltage_current_angle = sens; }
   void set_apparent_energy(sensor::Sensor *sens) { this->apparent_energy = sens; }
   void set_reactive_energy(sensor::Sensor *sens) { this->reactive_energy = sens; }
+#ifdef USE_BINARY_SENSOR
+  void set_sag(binary_sensor::BinarySensor *sens) { this->sag = sens; }
+  void set_overvoltage(binary_sensor::BinarySensor *sens) { this->overvoltage = sens; }
+  void set_exporting(binary_sensor::BinarySensor *sens) { this->exporting = sens; }
+#endif
   void set_forward_active_energy(sensor::Sensor *sens) { this->forward_active_energy = sens; }
   void set_reverse_active_energy(sensor::Sensor *sens) { this->reverse_active_energy = sens; }
 
@@ -56,6 +64,11 @@ struct PowerChannel {
   sensor::Sensor *reactive_energy{nullptr};
   sensor::Sensor *forward_active_energy{nullptr};
   sensor::Sensor *reverse_active_energy{nullptr};
+#ifdef USE_BINARY_SENSOR
+  binary_sensor::BinarySensor *sag{nullptr};
+  binary_sensor::BinarySensor *overvoltage{nullptr};
+  binary_sensor::BinarySensor *exporting{nullptr};
+#endif
   int32_t current_gain_calibration{0};
   int32_t voltage_gain_calibration{0};
   int32_t power_gain_calibration{0};
@@ -139,11 +152,13 @@ struct HarmonicsChannel {
 
 // Store data in a class that doesn't use multiple-inheritance (no vtables in flash!)
 struct ADE7880Store {
-  volatile bool reset_done{false};
+  volatile bool reset_done{false};  // IRQ1 went low: a finished reset, or an enabled event
+  volatile bool irq0_fired{false};  // IRQ0 went low: an enabled event
   bool reset_pending{false};
   ISRInternalGPIOPin irq1_pin;
 
   static void gpio_intr(ADE7880Store *arg);
+  static void gpio_intr0(ADE7880Store *arg);
 };
 
 // Registers read for the optional per-phase sensors added on top of the basic set
@@ -182,6 +197,13 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   void set_channel_c(PowerChannel *channel) { this->channel_c_ = channel; }
   void set_harmonics(HarmonicsChannel *channel) { this->harmonics_ = channel; }
   void set_total(TotalChannel *channel) { this->total_ = channel; }
+  // Voltage in volts (RMS) below which a phase counts as sagging for the given number of half line cycles
+  void set_sag(float volts, uint8_t half_cycles) {
+    this->sag_voltage_ = volts;
+    this->sag_cycles_ = half_cycles;
+  }
+  // Voltage in volts (RMS equivalent of the peak) above which an overvoltage event is raised
+  void set_overvoltage_threshold(float volts) { this->overvoltage_voltage_ = volts; }
 
   void setup() override;
 
@@ -214,6 +236,11 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   TotalChannel *total_{nullptr};
   PhaseSums sums_{};
   uint32_t energy_interval_{0};
+  float sag_voltage_{0};
+  float overvoltage_voltage_{0};
+  uint32_t mask0_{0};
+  uint32_t mask1_{0};
+  uint8_t sag_cycles_{4};
 
   void calibrate_s10zp_reading_(uint16_t a_register, int16_t calibration);
   void calibrate_s24zpse_reading_(uint16_t a_register, int32_t calibration);
@@ -235,6 +262,10 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   void update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs);
 
   void update_harmonics_();
+  void handle_interrupts_();
+  void update_alert_levels_(uint16_t phstatus, uint16_t phsign);
+  void poll_alert_levels_();
+  uint32_t level_for_volts_(float volts) const;
 
   void reset_device_();
 

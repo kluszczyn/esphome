@@ -1,6 +1,6 @@
 from esphome import automation, core, pins
 import esphome.codegen as cg
-from esphome.components import i2c, sensor
+from esphome.components import binary_sensor, i2c, sensor
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ACTIVE_POWER,
@@ -33,6 +33,7 @@ from esphome.cpp_generator import MockObj
 from esphome.types import ConfigType
 
 DEPENDENCIES = ["i2c"]
+AUTO_LOAD = ["binary_sensor"]
 
 ade7880_ns = cg.esphome_ns.namespace("ade7880")
 ADE7880 = ade7880_ns.class_("ADE7880", cg.PollingComponent, i2c.I2CDevice)
@@ -58,6 +59,13 @@ CONF_TOTAL = "total"
 CONF_ACTIVE_ENERGY = "active_energy"
 CONF_ORDER = "order"
 CONF_ENABLED = "enabled"
+CONF_SAG = "sag"
+CONF_OVERVOLTAGE = "overvoltage"
+CONF_EXPORTING = "exporting"
+CONF_SAG_VOLTAGE = "sag_voltage"
+CONF_SAG_CYCLES = "sag_cycles"
+CONF_OVERVOLTAGE_THRESHOLD = "overvoltage_threshold"
+POWER_BINARY_TYPES = (CONF_SAG, CONF_OVERVOLTAGE, CONF_EXPORTING)
 CONF_PHASE = "phase"
 CONF_FUNDAMENTAL_VOLTAGE = "fundamental_voltage"
 CONF_FUNDAMENTAL_CURRENT = "fundamental_current"
@@ -273,6 +281,9 @@ POWER_CHANNEL_SCHEMA = cv.Schema(
             ),
             key=CONF_NAME,
         ),
+        cv.Optional(CONF_SAG): binary_sensor.binary_sensor_schema(),
+        cv.Optional(CONF_OVERVOLTAGE): binary_sensor.binary_sensor_schema(),
+        cv.Optional(CONF_EXPORTING): binary_sensor.binary_sensor_schema(),
         cv.Required(CONF_CALIBRATION): cv.Schema(
             {
                 cv.Required(CONF_CURRENT_GAIN): cv.int_,
@@ -415,9 +426,25 @@ def process_channel_sensors(
             prefix_sensor_name(sensor_conf, channel_name, channel_config, sensor_type)
 
 
+def validate_alerts(config: ConfigType) -> ConfigType:
+    """Check that the sag and overvoltage sensors have a level to work with."""
+    phases = (CONF_PHASE_A, CONF_PHASE_B, CONF_PHASE_C)
+    for sensor_key, level_key in (
+        (CONF_SAG, CONF_SAG_VOLTAGE),
+        (CONF_OVERVOLTAGE, CONF_OVERVOLTAGE_THRESHOLD),
+    ):
+        if level_key not in config and any(
+            sensor_key in config.get(phase, {}) for phase in phases
+        ):
+            raise cv.Invalid(f"'{sensor_key}' needs '{level_key}' to be set")
+    return config
+
+
 def preprocess_channels(config: ConfigType) -> ConfigType:
     """Preprocess channel configurations to add channel name prefix to sensor names."""
     for channel_key, _, sensor_types, _ in CHANNELS:
+        if channel_key != CONF_NEUTRAL:
+            sensor_types = (*sensor_types, *POWER_BINARY_TYPES)
         process_channel_sensors(config, channel_key, sensor_types)
 
     return config
@@ -438,6 +465,13 @@ CONFIG_SCHEMA = cv.All(
                 cv.positive_time_period_milliseconds,
                 cv.Range(min=core.TimePeriod(milliseconds=250)),
             ),
+            cv.Optional(CONF_SAG_VOLTAGE): cv.All(
+                cv.voltage, cv.Range(min=1.0, max=500.0)
+            ),
+            cv.Optional(CONF_SAG_CYCLES, default=4): cv.int_range(min=1, max=255),
+            cv.Optional(CONF_OVERVOLTAGE_THRESHOLD): cv.All(
+                cv.voltage, cv.Range(min=1.0, max=500.0)
+            ),
             cv.Optional(CONF_IRQ0_PIN): pins.internal_gpio_input_pin_schema,
             cv.Required(CONF_IRQ1_PIN): pins.internal_gpio_input_pin_schema,
             cv.Optional(CONF_RESET_PIN): pins.internal_gpio_output_pin_schema,
@@ -451,6 +485,7 @@ CONFIG_SCHEMA = cv.All(
     )
     .extend(cv.polling_component_schema("60s"))
     .extend(i2c.i2c_device_schema(0x38)),
+    validate_alerts,
 )
 
 
@@ -464,6 +499,11 @@ async def new_channel(
     sensors = sensor.sub_sensors(config)
     for sensor_type in sensor_types:
         await sensors(sensor_type, getattr(var, f"set_{sensor_type}"))
+
+    for binary_type in POWER_BINARY_TYPES:
+        if binary_conf := config.get(binary_type):
+            binary = await binary_sensor.new_binary_sensor(binary_conf)
+            cg.add(getattr(var, f"set_{binary_type}")(binary))
 
     calibration = config[CONF_CALIBRATION]
     for calib_type in calibration_types:
@@ -480,6 +520,11 @@ async def to_code(config: ConfigType) -> None:
     await cg.add_pin(var.set_reset_pin, config.get(CONF_RESET_PIN))
 
     cg.add(var.set_frequency(config[CONF_FREQUENCY]))
+    if CONF_SAG_VOLTAGE in config:
+        cg.add(var.set_sag(config[CONF_SAG_VOLTAGE], config[CONF_SAG_CYCLES]))
+    cg.add_optional(
+        var.set_overvoltage_threshold, config.get(CONF_OVERVOLTAGE_THRESHOLD)
+    )
     cg.add_optional(
         var.set_energy_update_interval, config.get(CONF_ENERGY_UPDATE_INTERVAL)
     )

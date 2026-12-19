@@ -6,11 +6,17 @@ sensor:
     reset_pin: ${reset_pin}
     frequency: 60Hz
     current_pga: 2
+    sag_voltage: 180V
+    sag_cycles: 4
+    overvoltage_threshold: 260V
     energy_update_interval: 500ms
     neutral_pga: 1
     voltage_pga: 1
     phase_a:
       name: Channel A
+      sag: Sag
+      overvoltage: Overvoltage
+      exporting: Exporting
       voltage: Voltage
       current: Current
       active_power: Active Power
