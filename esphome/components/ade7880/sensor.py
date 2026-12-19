@@ -464,7 +464,9 @@ automation.register_apply_action(
     cv.Schema(
         {
             cv.GenerateID(): cv.use_id(ADE7880),
-            cv.Optional(CONF_PHASE): cv.enum(HARMONIC_PHASES, lower=True),
+            cv.Optional(CONF_PHASE): cv.templatable(
+                cv.enum(HARMONIC_PHASES, lower=True)
+            ),
             cv.Optional(CONF_ORDERS[0]): ORDER_VALUE,
             cv.Optional(CONF_ORDERS[1]): ORDER_VALUE,
             cv.Optional(CONF_ORDERS[2]): ORDER_VALUE,
