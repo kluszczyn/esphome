@@ -20,6 +20,7 @@ ESPHOME_LOG_TAG(TAG, "ade7880");
 static constexpr float CURRENT_LSB_PER_AMP = 100000.0f;
 static constexpr float VOLTAGE_LSB_PER_VOLT = 10000.0f;
 static constexpr float POWER_LSB_PER_WATT = 100.0f;
+static constexpr float FUNDAMENTAL_POWER_FACTOR = 4.0f;
 static constexpr float ENERGY_LSB_PER_WH = 14400.0f;
 static constexpr float PERIOD_CLOCK_HZ = 256000.0f;
 static constexpr float HARMONIC_RATIO_ONE = 2097152.0f;  // 1.0 in the 3.21 signed format
@@ -187,12 +188,14 @@ void ADE7880::update_harmonics_() {
   this->update_sensor_from_s24zp_register16_(chan->fundamental_current, FIRMS,
                                              [scale = this->current_scale_](float val) { return val / scale; });
   const float harmonic_current_scale = chan->phase == HARMONICS_NEUTRAL ? this->neutral_scale_ : this->current_scale_;
+  // The fundamental power registers count four times as many steps per watt as the total power ones
+  const float fundamental_power_scale = this->power_scale_ * FUNDAMENTAL_POWER_FACTOR;
   this->update_sensor_from_s24zp_register16_(chan->fundamental_active_power, FWATT,
-                                             [scale = this->power_scale_](float val) { return val / scale; });
+                                             [scale = fundamental_power_scale](float val) { return val / scale; });
   this->update_sensor_from_s24zp_register16_(chan->fundamental_reactive_power, FVAR,
-                                             [scale = this->power_scale_](float val) { return val / scale; });
+                                             [scale = fundamental_power_scale](float val) { return val / scale; });
   this->update_sensor_from_s24zp_register16_(chan->fundamental_apparent_power, FVA,
-                                             [scale = this->power_scale_](float val) { return val / scale; });
+                                             [scale = fundamental_power_scale](float val) { return val / scale; });
   this->update_sensor_from_s24zp_register16_(chan->voltage_thd, VTHDN, to_percent);
   this->update_sensor_from_s24zp_register16_(chan->current_thd, ITHDN, to_percent);
 
