@@ -16,7 +16,6 @@ from esphome.const import (
     CONF_PHASE_B,
     CONF_PHASE_C,
     CONF_POWER_FACTOR,
-    CONF_REACTIVE_POWER,
     CONF_RESET_PIN,
     CONF_REVERSE_ACTIVE_ENERGY,
     CONF_VOLTAGE,
@@ -61,6 +60,9 @@ CONF_ORDER = "order"
 CONF_PHASE = "phase"
 CONF_FUNDAMENTAL_VOLTAGE = "fundamental_voltage"
 CONF_FUNDAMENTAL_CURRENT = "fundamental_current"
+CONF_FUNDAMENTAL_ACTIVE_POWER = "fundamental_active_power"
+CONF_FUNDAMENTAL_REACTIVE_POWER = "fundamental_reactive_power"
+CONF_FUNDAMENTAL_APPARENT_POWER = "fundamental_apparent_power"
 CONF_VOLTAGE_THD = "voltage_thd"
 CONF_CURRENT_THD = "current_thd"
 CONF_VOLTAGE_RMS = "voltage_rms"
@@ -77,6 +79,9 @@ HARMONIC_PHASES = {"phase_a": 0, "phase_b": 1, "phase_c": 2, "neutral": 3}
 HARMONICS_PHASE_ONLY = (
     CONF_FUNDAMENTAL_VOLTAGE,
     CONF_FUNDAMENTAL_CURRENT,
+    CONF_FUNDAMENTAL_ACTIVE_POWER,
+    CONF_FUNDAMENTAL_REACTIVE_POWER,
+    CONF_FUNDAMENTAL_APPARENT_POWER,
     CONF_VOLTAGE_THD,
     CONF_CURRENT_THD,
 )
@@ -99,7 +104,6 @@ POWER_SENSOR_TYPES = (
     CONF_POWER_FACTOR,
     CONF_FORWARD_ACTIVE_ENERGY,
     CONF_REVERSE_ACTIVE_ENERGY,
-    CONF_REACTIVE_POWER,
     CONF_FREQUENCY,
     CONF_VOLTAGE_CURRENT_ANGLE,
     CONF_APPARENT_ENERGY,
@@ -176,10 +180,6 @@ POWER_CHANNEL_SCHEMA = cv.Schema(
                 device_class=DEVICE_CLASS_ENERGY,
                 state_class=STATE_CLASS_TOTAL_INCREASING,
             ),
-            key=CONF_NAME,
-        ),
-        cv.Optional(CONF_REACTIVE_POWER): cv.maybe_simple_value(
-            sensor.sensor_schema(kind=sensor.REACTIVE_POWER, accuracy_decimals=1),
             key=CONF_NAME,
         ),
         cv.Optional(CONF_FREQUENCY): cv.maybe_simple_value(
@@ -284,6 +284,18 @@ HARMONICS_SCHEMA = cv.All(
             ),
             cv.Optional(CONF_FUNDAMENTAL_CURRENT): cv.maybe_simple_value(
                 sensor.sensor_schema(kind=sensor.CURRENT, accuracy_decimals=3),
+                key=CONF_NAME,
+            ),
+            cv.Optional(CONF_FUNDAMENTAL_ACTIVE_POWER): cv.maybe_simple_value(
+                sensor.sensor_schema(kind=sensor.POWER, accuracy_decimals=1),
+                key=CONF_NAME,
+            ),
+            cv.Optional(CONF_FUNDAMENTAL_REACTIVE_POWER): cv.maybe_simple_value(
+                sensor.sensor_schema(kind=sensor.REACTIVE_POWER, accuracy_decimals=1),
+                key=CONF_NAME,
+            ),
+            cv.Optional(CONF_FUNDAMENTAL_APPARENT_POWER): cv.maybe_simple_value(
+                sensor.sensor_schema(kind=sensor.APPARENT_POWER, accuracy_decimals=1),
                 key=CONF_NAME,
             ),
             cv.Optional(CONF_VOLTAGE_THD): _percent_sensor(),

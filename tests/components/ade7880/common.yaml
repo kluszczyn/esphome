@@ -17,7 +17,6 @@ sensor:
       power_factor: Power Factor
       forward_active_energy: Forward Active Energy
       reverse_active_energy: Reverse Active Energy
-      reactive_power: Reactive Power
       frequency: Frequency
       voltage_current_angle: Voltage Current Angle
       apparent_energy: Apparent Energy
@@ -36,7 +35,6 @@ sensor:
       power_factor: Power Factor
       forward_active_energy: Forward Active Energy
       reverse_active_energy: Reverse Active Energy
-      reactive_power: Reactive Power
       frequency: Frequency
       voltage_current_angle: Voltage Current Angle
       apparent_energy: Apparent Energy
@@ -55,7 +53,6 @@ sensor:
       power_factor: Power Factor
       forward_active_energy: Forward Active Energy
       reverse_active_energy: Reverse Active Energy
-      reactive_power: Reactive Power
       frequency: Frequency
       voltage_current_angle: Voltage Current Angle
       apparent_energy: Apparent Energy
@@ -75,6 +72,9 @@ sensor:
       phase: phase_a
       fundamental_voltage: Fundamental Voltage
       fundamental_current: Fundamental Current
+      fundamental_active_power: Fundamental Active Power
+      fundamental_reactive_power: Fundamental Reactive Power
+      fundamental_apparent_power: Fundamental Apparent Power
       voltage_thd: Voltage THD
       current_thd: Current THD
       harmonics:

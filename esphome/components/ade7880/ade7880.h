@@ -36,7 +36,6 @@ struct PowerChannel {
   void set_active_power(sensor::Sensor *sens) { this->active_power = sens; }
   void set_apparent_power(sensor::Sensor *sens) { this->apparent_power = sens; }
   void set_power_factor(sensor::Sensor *sens) { this->power_factor = sens; }
-  void set_reactive_power(sensor::Sensor *sens) { this->reactive_power = sens; }
   void set_frequency(sensor::Sensor *sens) { this->frequency = sens; }
   void set_voltage_current_angle(sensor::Sensor *sens) { this->voltage_current_angle = sens; }
 #ifdef USE_BINARY_SENSOR
@@ -57,7 +56,6 @@ struct PowerChannel {
   sensor::Sensor *active_power{nullptr};
   sensor::Sensor *apparent_power{nullptr};
   sensor::Sensor *power_factor{nullptr};
-  sensor::Sensor *reactive_power{nullptr};
   sensor::Sensor *frequency{nullptr};
   sensor::Sensor *voltage_current_angle{nullptr};
 #ifdef USE_BINARY_SENSOR
@@ -98,6 +96,9 @@ struct HarmonicsChannel {
   void set_phase(uint8_t val) { this->phase = val; }
   void set_fundamental_voltage(sensor::Sensor *sens) { this->fundamental_voltage = sens; }
   void set_fundamental_current(sensor::Sensor *sens) { this->fundamental_current = sens; }
+  void set_fundamental_active_power(sensor::Sensor *sens) { this->fundamental_active_power = sens; }
+  void set_fundamental_reactive_power(sensor::Sensor *sens) { this->fundamental_reactive_power = sens; }
+  void set_fundamental_apparent_power(sensor::Sensor *sens) { this->fundamental_apparent_power = sens; }
   void set_voltage_thd(sensor::Sensor *sens) { this->voltage_thd = sens; }
   void set_current_thd(sensor::Sensor *sens) { this->current_thd = sens; }
   void set_harmonic(uint8_t index, Harmonic *harmonic) { this->harmonics[index] = harmonic; }
@@ -105,6 +106,9 @@ struct HarmonicsChannel {
   Harmonic *harmonics[MAX_HARMONICS]{};
   sensor::Sensor *fundamental_voltage{nullptr};
   sensor::Sensor *fundamental_current{nullptr};
+  sensor::Sensor *fundamental_active_power{nullptr};
+  sensor::Sensor *fundamental_reactive_power{nullptr};
+  sensor::Sensor *fundamental_apparent_power{nullptr};
   sensor::Sensor *voltage_thd{nullptr};
   sensor::Sensor *current_thd{nullptr};
   uint8_t phase{0};  // HCONFIG HPHASE: 0 = A, 1 = B, 2 = C, 3 = neutral
@@ -121,7 +125,6 @@ struct ADE7880Store {
 
 // Registers read for the optional per-phase sensors added on top of the basic set
 struct PhaseRegisters {
-  uint16_t var;
   uint16_t vahr;
   uint16_t varhr;
   uint16_t period;

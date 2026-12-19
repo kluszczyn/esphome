@@ -142,9 +142,6 @@ void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register, 
 }
 
 void ADE7880::update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs, bool no_load) {
-  this->update_sensor_from_s24zp_register16_(channel->reactive_power, regs.var,
-                                             [scale = this->power_scale_](float val) { return val / scale; });
-
   if (channel->frequency != nullptr) {
     // The period register counts in units of 1/256000 s, minus one
     channel->frequency->publish_state(PERIOD_CLOCK_HZ / (this->read_u16_register16_(regs.period) + 1.0f));
@@ -153,6 +150,10 @@ void ADE7880::update_phase_extras_(PowerChannel *channel, const PhaseRegisters &
   if (channel->voltage_current_angle != nullptr) {
     // The angle register counts in units of 1/256000 s; convert to degrees at the configured line frequency
     float angle = this->read_u16_register16_(regs.angle) * 360.0f * this->frequency_ / PERIOD_CLOCK_HZ;
+    // The register holds how long the current lags the voltage; report a current that leads as negative
+    if (angle > 180.0f) {
+      angle -= 360.0f;
+    }
     channel->voltage_current_angle->publish_state(angle);
   }
 
@@ -186,6 +187,12 @@ void ADE7880::update_harmonics_() {
   this->update_sensor_from_s24zp_register16_(chan->fundamental_current, FIRMS,
                                              [scale = this->current_scale_](float val) { return val / scale; });
   const float harmonic_current_scale = chan->phase == HARMONICS_NEUTRAL ? this->neutral_scale_ : this->current_scale_;
+  this->update_sensor_from_s24zp_register16_(chan->fundamental_active_power, FWATT,
+                                             [scale = this->power_scale_](float val) { return val / scale; });
+  this->update_sensor_from_s24zp_register16_(chan->fundamental_reactive_power, FVAR,
+                                             [scale = this->power_scale_](float val) { return val / scale; });
+  this->update_sensor_from_s24zp_register16_(chan->fundamental_apparent_power, FVA,
+                                             [scale = this->power_scale_](float val) { return val / scale; });
   this->update_sensor_from_s24zp_register16_(chan->voltage_thd, VTHDN, to_percent);
   this->update_sensor_from_s24zp_register16_(chan->current_thd, ITHDN, to_percent);
 
@@ -241,7 +248,7 @@ void ADE7880::update() {
       chan->no_load->publish_state(no_load);
     }
 #endif
-    this->update_phase_extras_(chan, {AFVAR, AVAHR, AFVARHR, APERIOD, ANGLE0}, no_load);
+    this->update_phase_extras_(chan, {AVAHR, AFVARHR, APERIOD, ANGLE0}, no_load);
   }
 
   if (this->channel_b_ != nullptr) {
@@ -263,7 +270,7 @@ void ADE7880::update() {
       chan->no_load->publish_state(no_load);
     }
 #endif
-    this->update_phase_extras_(chan, {BFVAR, BVAHR, BFVARHR, BPERIOD, ANGLE1}, no_load);
+    this->update_phase_extras_(chan, {BVAHR, BFVARHR, BPERIOD, ANGLE1}, no_load);
   }
 
   if (this->channel_c_ != nullptr) {
@@ -285,7 +292,7 @@ void ADE7880::update() {
       chan->no_load->publish_state(no_load);
     }
 #endif
-    this->update_phase_extras_(chan, {CFVAR, CVAHR, CFVARHR, CPERIOD, ANGLE2}, no_load);
+    this->update_phase_extras_(chan, {CVAHR, CFVARHR, CPERIOD, ANGLE2}, no_load);
   }
 
   if (this->harmonics_ != nullptr) {
@@ -316,7 +323,6 @@ void ADE7880::dump_config() {
     LOG_SENSOR("    ", "Power Factor", this->channel_a_->power_factor);
     LOG_SENSOR("    ", "Forward Active Energy", this->channel_a_->forward_active_energy);
     LOG_SENSOR("    ", "Reverse Active Energy", this->channel_a_->reverse_active_energy);
-    LOG_SENSOR("    ", "Reactive Power", this->channel_a_->reactive_power);
     LOG_SENSOR("    ", "Frequency", this->channel_a_->frequency);
     LOG_SENSOR("    ", "Voltage Current Angle", this->channel_a_->voltage_current_angle);
     LOG_SENSOR("    ", "Apparent Energy", this->channel_a_->apparent_energy);
@@ -343,7 +349,6 @@ void ADE7880::dump_config() {
     LOG_SENSOR("    ", "Power Factor", this->channel_b_->power_factor);
     LOG_SENSOR("    ", "Forward Active Energy", this->channel_b_->forward_active_energy);
     LOG_SENSOR("    ", "Reverse Active Energy", this->channel_b_->reverse_active_energy);
-    LOG_SENSOR("    ", "Reactive Power", this->channel_b_->reactive_power);
     LOG_SENSOR("    ", "Frequency", this->channel_b_->frequency);
     LOG_SENSOR("    ", "Voltage Current Angle", this->channel_b_->voltage_current_angle);
     LOG_SENSOR("    ", "Apparent Energy", this->channel_b_->apparent_energy);
@@ -370,7 +375,6 @@ void ADE7880::dump_config() {
     LOG_SENSOR("    ", "Power Factor", this->channel_c_->power_factor);
     LOG_SENSOR("    ", "Forward Active Energy", this->channel_c_->forward_active_energy);
     LOG_SENSOR("    ", "Reverse Active Energy", this->channel_c_->reverse_active_energy);
-    LOG_SENSOR("    ", "Reactive Power", this->channel_c_->reactive_power);
     LOG_SENSOR("    ", "Frequency", this->channel_c_->frequency);
     LOG_SENSOR("    ", "Voltage Current Angle", this->channel_c_->voltage_current_angle);
     LOG_SENSOR("    ", "Apparent Energy", this->channel_c_->apparent_energy);
@@ -402,6 +406,9 @@ void ADE7880::dump_config() {
     ESP_LOGCONFIG(TAG, "  Harmonics (analyzing %s):", PHASES[chan->phase]);
     LOG_SENSOR("    ", "Fundamental Voltage", chan->fundamental_voltage);
     LOG_SENSOR("    ", "Fundamental Current", chan->fundamental_current);
+    LOG_SENSOR("    ", "Fundamental Active Power", chan->fundamental_active_power);
+    LOG_SENSOR("    ", "Fundamental Reactive Power", chan->fundamental_reactive_power);
+    LOG_SENSOR("    ", "Fundamental Apparent Power", chan->fundamental_apparent_power);
     LOG_SENSOR("    ", "Voltage THD", chan->voltage_thd);
     LOG_SENSOR("    ", "Current THD", chan->current_thd);
     for (auto *harmonic : chan->harmonics) {
