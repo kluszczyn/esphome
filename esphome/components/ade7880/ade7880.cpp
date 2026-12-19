@@ -19,6 +19,12 @@ ESPHOME_LOG_TAG(TAG, "ade7880");
 
 static constexpr float ENERGY_LSB_PER_UNIT = 14400.0f;
 static constexpr float PERIOD_CLOCK_HZ = 256000.0f;
+static constexpr float HARMONIC_RATIO_ONE = 2097152.0f;  // 1.0 in the 3.21 signed format
+static constexpr uint16_t HARMONIC_BLOCK_SIZE = 8;
+static constexpr uint16_t HARMONIC_VHD_OFFSET = 6;
+static constexpr uint16_t HARMONIC_IHD_OFFSET = 7;
+static constexpr uint16_t HCONFIG_DEFAULT = 0x0008;
+static constexpr uint8_t HCONFIG_HPHASE_SHIFT = 1;
 
 void IRAM_ATTR ADE7880Store::gpio_intr(ADE7880Store *arg) { arg->reset_done = true; }
 
@@ -135,6 +141,33 @@ void ADE7880::update_phase_extras_(PowerChannel *channel, const PhaseRegisters &
   }
 }
 
+void ADE7880::update_harmonics_() {
+  auto *chan = this->harmonics_;
+  // Distortion registers are signed 3.21 fixed point ratios
+  auto to_percent = [](float val) { return val * 100.0f / HARMONIC_RATIO_ONE; };
+
+  this->update_sensor_from_s24zp_register16_(chan->fundamental_voltage, FVRMS,
+                                             [](float val) { return val / 10000.0f; });
+  this->update_sensor_from_s24zp_register16_(chan->fundamental_current, FIRMS,
+                                             [](float val) { return val / 100000.0f; });
+  this->update_sensor_from_s24zp_register16_(chan->voltage_thd, VTHDN, to_percent);
+  this->update_sensor_from_s24zp_register16_(chan->current_thd, ITHDN, to_percent);
+
+  for (uint8_t i = 0; i < HarmonicsChannel::MAX_HARMONICS; i++) {
+    auto *harmonic = chan->harmonics[i];
+    if (harmonic == nullptr) {
+      continue;
+    }
+    // The X, Y and Z register blocks are laid out one after another
+    const uint16_t base = HXVRMS + i * HARMONIC_BLOCK_SIZE;
+    this->update_sensor_from_s24zp_register16_(harmonic->voltage_rms, base, [](float val) { return val / 10000.0f; });
+    this->update_sensor_from_s24zp_register16_(harmonic->current_rms, base + 1,
+                                               [](float val) { return val / 100000.0f; });
+    this->update_sensor_from_s24zp_register16_(harmonic->voltage_distortion, base + HARMONIC_VHD_OFFSET, to_percent);
+    this->update_sensor_from_s24zp_register16_(harmonic->current_distortion, base + HARMONIC_IHD_OFFSET, to_percent);
+  }
+}
+
 void ADE7880::update() {
   if (this->store_.reset_pending) {
     return;
@@ -181,6 +214,10 @@ void ADE7880::update() {
                                              [](float val) { return std::abs(val / -327.68f); });
     this->update_active_energy_(chan, CWATTHR);
     this->update_phase_extras_(chan, {CFVAR, CVAHR, CFVARHR, CPERIOD, ANGLE2});
+  }
+
+  if (this->harmonics_ != nullptr) {
+    this->update_harmonics_();
   }
 
   ESP_LOGD(TAG, "update took %" PRIu32 " ms", millis() - start);
@@ -276,6 +313,25 @@ void ADE7880::dump_config() {
                   this->channel_n_->current_gain_calibration);
   }
 
+  if (auto *chan = this->harmonics_; chan != nullptr) {
+    static constexpr const char *PHASES[] = {"A", "B", "C", "Neutral"};
+    ESP_LOGCONFIG(TAG, "  Harmonics (analyzing %s):", PHASES[chan->phase]);
+    LOG_SENSOR("    ", "Fundamental Voltage", chan->fundamental_voltage);
+    LOG_SENSOR("    ", "Fundamental Current", chan->fundamental_current);
+    LOG_SENSOR("    ", "Voltage THD", chan->voltage_thd);
+    LOG_SENSOR("    ", "Current THD", chan->current_thd);
+    for (auto *harmonic : chan->harmonics) {
+      if (harmonic == nullptr) {
+        continue;
+      }
+      ESP_LOGCONFIG(TAG, "    Harmonic %u:", harmonic->order);
+      LOG_SENSOR("      ", "Voltage RMS", harmonic->voltage_rms);
+      LOG_SENSOR("      ", "Current RMS", harmonic->current_rms);
+      LOG_SENSOR("      ", "Voltage Distortion", harmonic->voltage_distortion);
+      LOG_SENSOR("      ", "Current Distortion", harmonic->current_distortion);
+    }
+  }
+
   LOG_I2C_DEVICE(this);
   LOG_UPDATE_INTERVAL(this);
 }
@@ -328,6 +384,16 @@ void ADE7880::init_device_() {
     this->calibrate_s24zpse_reading_(CVGAIN, this->channel_c_->voltage_gain_calibration);
     this->calibrate_s24zpse_reading_(CPGAIN, this->channel_c_->power_gain_calibration);
     this->calibrate_s10zp_reading_(CPHCAL, this->channel_c_->phase_angle_calibration);
+  }
+
+  if (this->harmonics_ != nullptr) {
+    static constexpr uint16_t INDEX_REGISTERS[HarmonicsChannel::MAX_HARMONICS] = {HX_REG, HY_REG, HZ_REG};
+    for (uint8_t i = 0; i < HarmonicsChannel::MAX_HARMONICS; i++) {
+      if (auto *harmonic = this->harmonics_->harmonics[i]; harmonic != nullptr) {
+        this->write_u8_register16_(INDEX_REGISTERS[i], harmonic->order);
+      }
+    }
+    this->write_u16_register16_(HCONFIG, HCONFIG_DEFAULT | (this->harmonics_->phase << HCONFIG_HPHASE_SHIFT));
   }
 
   // write three default values to data memory RAM to flush the I2C write queue

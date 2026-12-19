@@ -47,6 +47,36 @@ CONF_IRQ1_PIN = "irq1_pin"
 CONF_POWER_GAIN = "power_gain"
 
 CONF_NEUTRAL = "neutral"
+CONF_HARMONICS = "harmonics"
+CONF_ORDER = "order"
+CONF_PHASE = "phase"
+CONF_FUNDAMENTAL_VOLTAGE = "fundamental_voltage"
+CONF_FUNDAMENTAL_CURRENT = "fundamental_current"
+CONF_VOLTAGE_THD = "voltage_thd"
+CONF_CURRENT_THD = "current_thd"
+CONF_VOLTAGE_RMS = "voltage_rms"
+CONF_CURRENT_RMS = "current_rms"
+CONF_VOLTAGE_DISTORTION = "voltage_distortion"
+CONF_CURRENT_DISTORTION = "current_distortion"
+
+Harmonic = ade7880_ns.struct("Harmonic")
+HarmonicsChannel = ade7880_ns.struct("HarmonicsChannel")
+
+# Value written to HCONFIG HPHASE
+HARMONIC_PHASES = {"phase_a": 0, "phase_b": 1, "phase_c": 2, "neutral": 3}
+# Only the harmonic rms and distortion registers are updated while the neutral is analyzed
+HARMONICS_PHASE_ONLY = (
+    CONF_FUNDAMENTAL_VOLTAGE,
+    CONF_FUNDAMENTAL_CURRENT,
+    CONF_VOLTAGE_THD,
+    CONF_CURRENT_THD,
+)
+HARMONIC_SENSOR_TYPES = (
+    CONF_VOLTAGE_RMS,
+    CONF_CURRENT_RMS,
+    CONF_VOLTAGE_DISTORTION,
+    CONF_CURRENT_DISTORTION,
+)
 CONF_VOLTAGE_CURRENT_ANGLE = "voltage_current_angle"
 CONF_APPARENT_ENERGY = "apparent_energy"
 CONF_REACTIVE_ENERGY = "reactive_energy"
@@ -183,6 +213,73 @@ POWER_CHANNEL_SCHEMA = cv.Schema(
 )
 
 
+def _percent_sensor() -> cv.Schema:
+    return cv.maybe_simple_value(
+        sensor.sensor_schema(
+            unit_of_measurement=UNIT_PERCENT,
+            accuracy_decimals=2,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+        key=CONF_NAME,
+    )
+
+
+HARMONIC_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(): cv.declare_id(Harmonic),
+        cv.Required(CONF_ORDER): cv.int_range(min=2, max=63),
+        cv.Optional(CONF_VOLTAGE_RMS): cv.maybe_simple_value(
+            sensor.sensor_schema(kind=sensor.VOLTAGE, accuracy_decimals=2),
+            key=CONF_NAME,
+        ),
+        cv.Optional(CONF_CURRENT_RMS): cv.maybe_simple_value(
+            sensor.sensor_schema(kind=sensor.CURRENT, accuracy_decimals=3),
+            key=CONF_NAME,
+        ),
+        cv.Optional(CONF_VOLTAGE_DISTORTION): _percent_sensor(),
+        cv.Optional(CONF_CURRENT_DISTORTION): _percent_sensor(),
+    }
+)
+
+
+def validate_harmonics(config: ConfigType) -> ConfigType:
+    """Check the sensors against what the analyzed phase provides."""
+    if config[CONF_PHASE] == "neutral":
+        for key in HARMONICS_PHASE_ONLY:
+            if key in config:
+                raise cv.Invalid(
+                    f"'{key}' is not available while the neutral is analyzed"
+                )
+    orders = [harmonic[CONF_ORDER] for harmonic in config.get(CONF_HARMONICS, [])]
+    if len(orders) != len(set(orders)):
+        raise cv.Invalid("Each harmonic order can only be listed once")
+    return config
+
+
+HARMONICS_SCHEMA = cv.All(
+    cv.Schema(
+        {
+            cv.GenerateID(): cv.declare_id(HarmonicsChannel),
+            cv.Required(CONF_PHASE): cv.one_of(*HARMONIC_PHASES, lower=True),
+            cv.Optional(CONF_FUNDAMENTAL_VOLTAGE): cv.maybe_simple_value(
+                sensor.sensor_schema(kind=sensor.VOLTAGE, accuracy_decimals=2),
+                key=CONF_NAME,
+            ),
+            cv.Optional(CONF_FUNDAMENTAL_CURRENT): cv.maybe_simple_value(
+                sensor.sensor_schema(kind=sensor.CURRENT, accuracy_decimals=3),
+                key=CONF_NAME,
+            ),
+            cv.Optional(CONF_VOLTAGE_THD): _percent_sensor(),
+            cv.Optional(CONF_CURRENT_THD): _percent_sensor(),
+            cv.Optional(CONF_HARMONICS): cv.All(
+                cv.ensure_list(HARMONIC_SCHEMA), cv.Length(max=3)
+            ),
+        }
+    ),
+    validate_harmonics,
+)
+
+
 def prefix_sensor_name(
     sensor_conf: ConfigType,
     channel_name: str,
@@ -249,6 +346,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_PHASE_B): POWER_CHANNEL_SCHEMA,
             cv.Optional(CONF_PHASE_C): POWER_CHANNEL_SCHEMA,
             cv.Optional(CONF_NEUTRAL): NEUTRAL_CHANNEL_SCHEMA,
+            cv.Optional(CONF_HARMONICS): HARMONICS_SCHEMA,
         }
     )
     .extend(cv.polling_component_schema("60s"))
@@ -287,3 +385,20 @@ async def to_code(config: ConfigType) -> None:
         if channel := config.get(channel_key):
             chan = await new_channel(channel, sensor_types, calibration_types)
             cg.add(getattr(var, setter)(chan))
+
+    if harmonics := config.get(CONF_HARMONICS):
+        chan = cg.new_Pvariable(harmonics[CONF_ID])
+        cg.add(chan.set_phase(HARMONIC_PHASES[harmonics[CONF_PHASE]]))
+        sensors = sensor.sub_sensors(harmonics)
+        for sensor_type in HARMONICS_PHASE_ONLY:
+            await sensors(sensor_type, getattr(chan, f"set_{sensor_type}"))
+        for index, harmonic_conf in enumerate(harmonics.get(CONF_HARMONICS, [])):
+            harmonic = cg.new_Pvariable(harmonic_conf[CONF_ID])
+            cg.add(harmonic.set_order(harmonic_conf[CONF_ORDER]))
+            harmonic_sensors = sensor.sub_sensors(harmonic_conf)
+            for sensor_type in HARMONIC_SENSOR_TYPES:
+                await harmonic_sensors(
+                    sensor_type, getattr(harmonic, f"set_{sensor_type}")
+                )
+            cg.add(chan.set_harmonic(index, harmonic))
+        cg.add(var.set_harmonics(chan))

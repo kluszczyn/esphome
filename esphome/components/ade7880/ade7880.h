@@ -68,6 +68,39 @@ struct PowerChannel {
   float reactive_energy_total{0};
 };
 
+struct Harmonic {
+  void set_order(uint8_t val) { this->order = val; }
+  void set_voltage_rms(sensor::Sensor *sens) { this->voltage_rms = sens; }
+  void set_current_rms(sensor::Sensor *sens) { this->current_rms = sens; }
+  void set_voltage_distortion(sensor::Sensor *sens) { this->voltage_distortion = sens; }
+  void set_current_distortion(sensor::Sensor *sens) { this->current_distortion = sens; }
+
+  sensor::Sensor *voltage_rms{nullptr};
+  sensor::Sensor *current_rms{nullptr};
+  sensor::Sensor *voltage_distortion{nullptr};
+  sensor::Sensor *current_distortion{nullptr};
+  uint8_t order{0};
+};
+
+// The harmonic engine analyzes one phase (or the neutral) at a time and tracks up to three harmonics
+struct HarmonicsChannel {
+  static constexpr uint8_t MAX_HARMONICS = 3;
+
+  void set_phase(uint8_t val) { this->phase = val; }
+  void set_fundamental_voltage(sensor::Sensor *sens) { this->fundamental_voltage = sens; }
+  void set_fundamental_current(sensor::Sensor *sens) { this->fundamental_current = sens; }
+  void set_voltage_thd(sensor::Sensor *sens) { this->voltage_thd = sens; }
+  void set_current_thd(sensor::Sensor *sens) { this->current_thd = sens; }
+  void set_harmonic(uint8_t index, Harmonic *harmonic) { this->harmonics[index] = harmonic; }
+
+  Harmonic *harmonics[MAX_HARMONICS]{};
+  sensor::Sensor *fundamental_voltage{nullptr};
+  sensor::Sensor *fundamental_current{nullptr};
+  sensor::Sensor *voltage_thd{nullptr};
+  sensor::Sensor *current_thd{nullptr};
+  uint8_t phase{0};  // HCONFIG HPHASE: 0 = A, 1 = B, 2 = C, 3 = neutral
+};
+
 // Store data in a class that doesn't use multiple-inheritance (no vtables in flash!)
 struct ADE7880Store {
   volatile bool reset_done{false};
@@ -96,6 +129,7 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   void set_channel_a(PowerChannel *channel) { this->channel_a_ = channel; }
   void set_channel_b(PowerChannel *channel) { this->channel_b_ = channel; }
   void set_channel_c(PowerChannel *channel) { this->channel_c_ = channel; }
+  void set_harmonics(HarmonicsChannel *channel) { this->harmonics_ = channel; }
 
   void setup() override;
 
@@ -115,6 +149,7 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   PowerChannel *channel_a_{nullptr};
   PowerChannel *channel_b_{nullptr};
   PowerChannel *channel_c_{nullptr};
+  HarmonicsChannel *harmonics_{nullptr};
 
   void calibrate_s10zp_reading_(uint16_t a_register, int16_t calibration);
   void calibrate_s24zpse_reading_(uint16_t a_register, int32_t calibration);
@@ -129,6 +164,8 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
 
   void update_active_energy_(PowerChannel *channel, uint16_t a_register);
   void update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs);
+
+  void update_harmonics_();
 
   void reset_device_();
 
