@@ -13,6 +13,9 @@
 #include "esphome/core/hal.h"
 #include "esphome/components/i2c/i2c.h"
 #include "esphome/components/sensor/sensor.h"
+#ifdef USE_BINARY_SENSOR
+#include "esphome/components/binary_sensor/binary_sensor.h"
+#endif
 
 #include "ade7880_registers.h"
 
@@ -36,6 +39,9 @@ struct PowerChannel {
   void set_reactive_power(sensor::Sensor *sens) { this->reactive_power = sens; }
   void set_frequency(sensor::Sensor *sens) { this->frequency = sens; }
   void set_voltage_current_angle(sensor::Sensor *sens) { this->voltage_current_angle = sens; }
+#ifdef USE_BINARY_SENSOR
+  void set_no_load(binary_sensor::BinarySensor *sens) { this->no_load = sens; }
+#endif
   void set_apparent_energy(sensor::Sensor *sens) { this->apparent_energy = sens; }
   void set_reactive_energy(sensor::Sensor *sens) { this->reactive_energy = sens; }
   void set_forward_active_energy(sensor::Sensor *sens) { this->forward_active_energy = sens; }
@@ -54,6 +60,9 @@ struct PowerChannel {
   sensor::Sensor *reactive_power{nullptr};
   sensor::Sensor *frequency{nullptr};
   sensor::Sensor *voltage_current_angle{nullptr};
+#ifdef USE_BINARY_SENSOR
+  binary_sensor::BinarySensor *no_load{nullptr};
+#endif
   sensor::Sensor *apparent_energy{nullptr};
   sensor::Sensor *reactive_energy{nullptr};
   sensor::Sensor *forward_active_energy{nullptr};
@@ -126,6 +135,8 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   void set_reset_pin(InternalGPIOPin *pin) { this->reset_pin_ = pin; }
   void set_frequency(float frequency) { this->frequency_ = frequency; }
   // Each argument is the PGA setting 0, 1 or 2 for a gain of 1, 2 or 4
+  // Value for the VANOLOAD register; 0 leaves the no-load detection off
+  void set_no_load_threshold(uint16_t vanoload) { this->vanoload_ = vanoload; }
   void set_gains(uint8_t current_pga, uint8_t neutral_pga, uint8_t voltage_pga);
   void set_channel_n(NeutralChannel *channel) { this->channel_n_ = channel; }
   void set_channel_a(PowerChannel *channel) { this->channel_a_ = channel; }
@@ -153,6 +164,8 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   float power_scale_{100.0f};
   float energy_scale_{14400.0f};
   uint16_t gain_register_{0};
+  uint16_t vanoload_{0};
+  uint8_t no_load_phases_{0};
   NeutralChannel *channel_n_{nullptr};
   PowerChannel *channel_a_{nullptr};
   PowerChannel *channel_b_{nullptr};
@@ -170,8 +183,8 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   template<typename F> void update_sensor_from_s24zp_register16_(sensor::Sensor *sensor, uint16_t a_register, F &&f);
   template<typename F> void update_sensor_from_s16_register16_(sensor::Sensor *sensor, uint16_t a_register, F &&f);
 
-  void update_active_energy_(PowerChannel *channel, uint16_t a_register);
-  void update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs);
+  void update_active_energy_(PowerChannel *channel, uint16_t a_register, bool no_load);
+  void update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs, bool no_load);
 
   void update_harmonics_();
 
