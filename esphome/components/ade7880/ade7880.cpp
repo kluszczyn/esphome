@@ -223,7 +223,9 @@ void ADE7880::update() {
   auto start = millis();
 
   if (this->vanoload_ != 0) {
-    this->no_load_phases_ = (this->read_u16_register16_(PHNOLOAD) >> PHNOLOAD_VANLPHASE_SHIFT) & 0x07;
+    const uint16_t phnoload = this->read_u16_register16_(PHNOLOAD);
+    ESP_LOGD(TAG, "PHNOLOAD 0x%04X, VANOLOAD %u", phnoload, this->read_u16_register16_(VANOLOAD));
+    this->no_load_phases_ = (phnoload >> PHNOLOAD_VANLPHASE_SHIFT) & 0x07;
   }
 
   if (this->channel_n_ != nullptr) {
