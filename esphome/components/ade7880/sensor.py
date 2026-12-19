@@ -362,37 +362,14 @@ def preprocess_channels(config: ConfigType) -> ConfigType:
     return config
 
 
-# Register value limits: 0 turns the detection off and 0xFFFF must not be written
-VANOLOAD_MAX = 0xFFFE
-# Default of the VATHR register, the threshold of the apparent energy accumulator
-VATHR_DEFAULT = 3
-POWER_LSB_PER_VA = 100
-
-
 def validate_no_load(config: ConfigType) -> ConfigType:
-    """Work out the VANOLOAD register value from the threshold in VA."""
+    """Check that the no-load sensors have a threshold to work with."""
     has_sensor = any(
         CONF_NO_LOAD in config.get(key, {})
         for key in (CONF_PHASE_A, CONF_PHASE_B, CONF_PHASE_C)
     )
-    if (threshold := config.get(CONF_NO_LOAD_THRESHOLD)) is None:
-        if has_sensor:
-            raise cv.Invalid(
-                f"'{CONF_NO_LOAD}' needs '{CONF_NO_LOAD_THRESHOLD}' to be set"
-            )
-        return config
-
-    # The power registers count POWER_LSB_PER_VA per VA at gain 1, and the gains multiply both inputs
-    scale = POWER_LSB_PER_VA * config[CONF_CURRENT_PGA] * config[CONF_VOLTAGE_PGA]
-    # VANOLOAD = 2^16 - VATHR * 2^17 / threshold, as in the datasheet with threshold in register units
-    vanoload = round(65536 - VATHR_DEFAULT * 2**17 / (threshold * scale))
-    if not 1 <= vanoload <= VANOLOAD_MAX:
-        full = VATHR_DEFAULT * 2**17 / scale
-        raise cv.Invalid(
-            f"'{CONF_NO_LOAD_THRESHOLD}' must be between {full / 0xFFFF:.2f} W "
-            f"and {full / 2:.0f} W for the selected gains"
-        )
-    config[CONF_NO_LOAD_THRESHOLD] = vanoload
+    if has_sensor and CONF_NO_LOAD_THRESHOLD not in config:
+        raise cv.Invalid(f"'{CONF_NO_LOAD}' needs '{CONF_NO_LOAD_THRESHOLD}' to be set")
     return config
 
 

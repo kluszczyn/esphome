@@ -138,8 +138,8 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   void set_reset_pin(InternalGPIOPin *pin) { this->reset_pin_ = pin; }
   void set_frequency(float frequency) { this->frequency_ = frequency; }
   // Each argument is the PGA setting 0, 1 or 2 for a gain of 1, 2 or 4
-  // Value for the VANOLOAD register; 0 leaves the no-load detection off
-  void set_no_load_threshold(uint16_t vanoload) { this->vanoload_ = vanoload; }
+  // Apparent power in VA below which a phase counts as having no load; 0 turns the detection off
+  void set_no_load_threshold(float threshold) { this->no_load_threshold_ = threshold; }
   void set_gains(uint8_t current_pga, uint8_t neutral_pga, uint8_t voltage_pga);
   void set_channel_n(NeutralChannel *channel) { this->channel_n_ = channel; }
   void set_channel_a(PowerChannel *channel) { this->channel_a_ = channel; }
@@ -167,8 +167,7 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   float power_scale_{100.0f};
   float energy_scale_{14400.0f};
   uint16_t gain_register_{0};
-  uint16_t vanoload_{0};
-  uint8_t no_load_phases_{0};
+  float no_load_threshold_{0};
   uint8_t version_{0};
   NeutralChannel *channel_n_{nullptr};
   PowerChannel *channel_a_{nullptr};
@@ -188,6 +187,7 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   template<typename F> void update_sensor_from_s16_register16_(sensor::Sensor *sensor, uint16_t a_register, F &&f);
 
   void update_active_energy_(PowerChannel *channel, uint16_t a_register, bool no_load);
+  bool update_apparent_power_(PowerChannel *channel, uint16_t a_register);
   void update_phase_extras_(PowerChannel *channel, const PhaseRegisters &regs, bool no_load);
 
   void update_harmonics_();
