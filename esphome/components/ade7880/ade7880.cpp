@@ -300,8 +300,9 @@ void ADE7880::dump_config() {
                 "ADE7880:\n"
                 "  Frequency: %.0f Hz\n"
                 "  Gain register: 0x%04X\n"
-                "  No-load threshold register: %u",
-                this->frequency_, this->gain_register_, this->vanoload_);
+                "  No-load threshold register: %u\n"
+                "  Die version: %u",
+                this->frequency_, this->gain_register_, this->vanoload_, this->version_);
   LOG_PIN("  IRQ0  Pin: ", this->irq0_pin_);
   LOG_PIN("  IRQ1  Pin: ", this->irq1_pin_);
   LOG_PIN("  RESET Pin: ", this->reset_pin_);
@@ -436,6 +437,10 @@ void ADE7880::calibrate_s24zpse_reading_(uint16_t a_register, int32_t calibratio
 }
 
 void ADE7880::init_device_() {
+  // The chip has no ID register, only the die version; version 1 is the one the datasheet's silicon anomaly list covers
+  this->version_ = this->read_u8_register16_(VERSION);
+  ESP_LOGD(TAG, "Die version: %u", this->version_);
+
   this->write_u8_register16_(CONFIG2, CONFIG2_I2C_LOCK);
 
   this->write_u16_register16_(GAIN, this->gain_register_);

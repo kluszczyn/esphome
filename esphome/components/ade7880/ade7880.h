@@ -166,6 +166,7 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
   uint16_t gain_register_{0};
   uint16_t vanoload_{0};
   uint8_t no_load_phases_{0};
+  uint8_t version_{0};
   NeutralChannel *channel_n_{nullptr};
   PowerChannel *channel_a_{nullptr};
   PowerChannel *channel_b_{nullptr};
