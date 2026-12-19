@@ -95,6 +95,8 @@ struct PhaseSums {
   float active_power{0};
   float apparent_power{0};
   float active_energy{0};
+  float forward_active_energy{0};
+  float reverse_active_energy{0};
   float apparent_energy{0};
   float reactive_energy{0};
 };

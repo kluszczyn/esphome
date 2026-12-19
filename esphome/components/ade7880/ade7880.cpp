@@ -174,6 +174,12 @@ void ADE7880::update_active_energy_(PowerChannel *channel, uint16_t a_register) 
   // reverse), so split the value by sign into the forward and reverse running totals.
   float val = this->read_s32_register16_(a_register) / this->energy_scale_;
   this->sums_.active_energy += val;
+  // Imports and exports of different phases are kept apart, so they do not cancel each other
+  if (val >= 0.0f) {
+    this->sums_.forward_active_energy += val;
+  } else {
+    this->sums_.reverse_active_energy -= val;
+  }
   if (val >= 0.0f) {
     if (channel->forward_active_energy != nullptr) {
       channel->forward_active_energy->publish_state(channel->forward_active_energy_total += val);
@@ -218,13 +224,13 @@ void ADE7880::update_totals_() {
   if (total->active_energy != nullptr) {
     total->active_energy->publish_state(total->active_energy_total += this->sums_.active_energy);
   }
-  // Phases are netted first, so the sum of an import on one phase and an export on another is not counted twice
-  if (this->sums_.active_energy >= 0.0f) {
-    if (total->forward_active_energy != nullptr) {
-      total->forward_active_energy->publish_state(total->forward_active_energy_total += this->sums_.active_energy);
-    }
-  } else if (total->reverse_active_energy != nullptr) {
-    total->reverse_active_energy->publish_state(total->reverse_active_energy_total -= this->sums_.active_energy);
+  if (total->forward_active_energy != nullptr) {
+    total->forward_active_energy->publish_state(total->forward_active_energy_total +=
+                                                this->sums_.forward_active_energy);
+  }
+  if (total->reverse_active_energy != nullptr) {
+    total->reverse_active_energy->publish_state(total->reverse_active_energy_total +=
+                                                this->sums_.reverse_active_energy);
   }
   if (total->apparent_energy != nullptr) {
     total->apparent_energy->publish_state(total->apparent_energy_total += this->sums_.apparent_energy);
