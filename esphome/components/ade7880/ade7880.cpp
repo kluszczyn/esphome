@@ -36,10 +36,12 @@ static constexpr uint32_t OVERVOLTAGE_ID_BASE = 0;  // 0 to 2, one per phase
 static constexpr uint32_t ALERT_LEVELS_ID = 3;
 static constexpr uint32_t SEQUENCE_ERROR_ID = 4;
 static constexpr uint32_t PHASE_LOSS_CHECK_ID = 5;
+static constexpr uint32_t SAG_ID_BASE = 6;  // 6 to 8, one per phase
 static constexpr uint32_t PHASE_LOSS_CHECK_MS = 500;
 // The chip finds no zero crossings in a voltage below a tenth of full scale; its RMS reading is then below this
 static constexpr int32_t PHASE_PRESENT_RMS = 375972;
 static constexpr uint32_t OVERVOLTAGE_HOLD_MS = 2000;
+static constexpr uint16_t VRMS_REGISTERS[3] = {AVRMS, BVRMS, CVRMS};
 static constexpr float SQRT_TWO = 1.41421356f;
 static constexpr float VOLTAGE_GAIN_ONE = 8388608.0f;  // 2^23: the voltage gain registers add this fraction of 1
 static constexpr float LEVEL_FULL_SCALE = 5326737.0f;  // the largest value the ADC output reaches
@@ -134,20 +136,28 @@ void ADE7880::handle_interrupts_() {
     this->write_u32_register16_(STATUS1, status1);
   }
 
-  this->update_alert_levels_(phstatus, phsign);
+  this->update_alert_levels_(phsign);
 #ifdef USE_BINARY_SENSOR
-  if ((status1 & STATUS1_OV) != 0) {
-    PowerChannel *channels[] = {this->channel_a_, this->channel_b_, this->channel_c_};
-    for (uint8_t i = 0; i < 3; i++) {
-      if (channels[i] == nullptr || channels[i]->overvoltage == nullptr ||
-          (phstatus & (1 << (PHSTATUS_OVPHASE_SHIFT + i))) == 0) {
-        continue;
-      }
-      // The chip reports only the moment the level is crossed, so keep the sensor on a little longer
-      channels[i]->overvoltage->publish_state(true);
-      this->set_timeout(OVERVOLTAGE_ID_BASE + i, OVERVOLTAGE_HOLD_MS,
-                        [channel = channels[i]]() { channel->overvoltage->publish_state(false); });
+  // The chip reports only the moment a level is crossed, so each event holds the sensor on for a while. At the
+  // end of the hold the voltage is checked, which keeps the sensor on for as long as the condition lasts.
+  for (uint8_t i = 0; i < 3; i++) {
+    auto *channel = this->phase_channel_(i);
+    if (channel == nullptr) {
+      continue;
     }
+    if ((status1 & STATUS1_OV) != 0 && channel->overvoltage != nullptr &&
+        (phstatus & (1 << (PHSTATUS_OVPHASE_SHIFT + i))) != 0) {
+      channel->overvoltage->publish_state(true);
+      this->set_timeout(OVERVOLTAGE_ID_BASE + i, OVERVOLTAGE_HOLD_MS, [this, i]() { this->release_overvoltage_(i); });
+    }
+    if ((status1 & STATUS1_SAG) != 0 && channel->sag != nullptr &&
+        (phstatus & (1 << (PHSTATUS_VSPHASE_SHIFT + i))) != 0) {
+      channel->sag->publish_state(true);
+      this->set_timeout(SAG_ID_BASE + i, OVERVOLTAGE_HOLD_MS, [this, i]() { this->release_sag_(i); });
+    }
+  }
+  if ((status1 & STATUS1_SAG) != 0 && (phstatus & (7 << PHSTATUS_VSPHASE_SHIFT)) == 0) {
+    ESP_LOGD(TAG, "Sag event ended before its phase could be read");
   }
 #endif
 
@@ -158,11 +168,10 @@ void ADE7880::handle_interrupts_() {
     this->set_timeout(SEQUENCE_ERROR_ID, OVERVOLTAGE_HOLD_MS,
                       [this]() { this->phase_sequence_error_->publish_state(false); });
   }
-  PowerChannel *phase_channels[] = {this->channel_a_, this->channel_b_, this->channel_c_};
   for (uint8_t i = 0; i < 3; i++) {
-    if (phase_channels[i] != nullptr && phase_channels[i]->phase_loss != nullptr &&
-        (status1 & (1u << (STATUS1_ZXTOV_SHIFT + i))) != 0) {
-      phase_channels[i]->phase_loss->publish_state(true);
+    auto *channel = this->phase_channel_(i);
+    if (channel != nullptr && channel->phase_loss != nullptr && (status1 & (1u << (STATUS1_ZXTOV_SHIFT + i))) != 0) {
+      channel->phase_loss->publish_state(true);
       this->lost_phases_ |= 1 << i;
       // The chip does not say when the voltage is back, so look at the voltage until it is
       this->set_interval(PHASE_LOSS_CHECK_ID, PHASE_LOSS_CHECK_MS, [this]() { this->check_phase_loss_(); });
@@ -186,12 +195,10 @@ void ADE7880::check_phase_loss_() {
     return;
   }
 #ifdef USE_BINARY_SENSOR
-  static constexpr uint16_t VRMS_REGISTERS[3] = {AVRMS, BVRMS, CVRMS};
-  PowerChannel *channels[] = {this->channel_a_, this->channel_b_, this->channel_c_};
   for (uint8_t i = 0; i < 3; i++) {
     if ((this->lost_phases_ & (1 << i)) != 0 && this->read_s24zp_register16_(VRMS_REGISTERS[i]) >= PHASE_PRESENT_RMS) {
       this->lost_phases_ &= ~(1 << i);
-      channels[i]->phase_loss->publish_state(false);
+      this->phase_channel_(i)->phase_loss->publish_state(false);
     }
   }
 #endif
@@ -200,18 +207,44 @@ void ADE7880::check_phase_loss_() {
   }
 }
 
-void ADE7880::update_alert_levels_(uint16_t phstatus, uint16_t phsign) {
-#ifdef USE_BINARY_SENSOR
+PowerChannel *ADE7880::phase_channel_(uint8_t phase) const {
   PowerChannel *channels[] = {this->channel_a_, this->channel_b_, this->channel_c_};
+  return channels[phase];
+}
+
+float ADE7880::read_phase_voltage_(uint8_t phase) {
+  return this->read_s24zp_register16_(VRMS_REGISTERS[phase]) / this->voltage_scale_;
+}
+
+// The sag flag in PHSTATUS is only readable until the event is acknowledged, so the sensor is not driven from it
+// after that. When the hold ends, a voltage that is still below the level keeps the sensor on.
+void ADE7880::release_sag_(uint8_t phase) {
+#ifdef USE_BINARY_SENSOR
+  if (this->store_.reset_pending || this->read_phase_voltage_(phase) < this->sag_voltage_) {
+    this->set_timeout(SAG_ID_BASE + phase, OVERVOLTAGE_HOLD_MS, [this, phase]() { this->release_sag_(phase); });
+    return;
+  }
+  this->phase_channel_(phase)->sag->publish_state(false);
+#endif
+}
+
+void ADE7880::release_overvoltage_(uint8_t phase) {
+#ifdef USE_BINARY_SENSOR
+  if (this->store_.reset_pending || this->read_phase_voltage_(phase) > this->overvoltage_voltage_) {
+    this->set_timeout(OVERVOLTAGE_ID_BASE + phase, OVERVOLTAGE_HOLD_MS,
+                      [this, phase]() { this->release_overvoltage_(phase); });
+    return;
+  }
+  this->phase_channel_(phase)->overvoltage->publish_state(false);
+#endif
+}
+
+void ADE7880::update_alert_levels_(uint16_t phsign) {
+#ifdef USE_BINARY_SENSOR
   for (uint8_t i = 0; i < 3; i++) {
-    if (channels[i] == nullptr) {
-      continue;
-    }
-    if (channels[i]->sag != nullptr) {
-      channels[i]->sag->publish_state((phstatus & (1 << (PHSTATUS_VSPHASE_SHIFT + i))) != 0);
-    }
-    if (channels[i]->exporting != nullptr) {
-      channels[i]->exporting->publish_state((phsign & (1 << i)) != 0);
+    auto *channel = this->phase_channel_(i);
+    if (channel != nullptr && channel->exporting != nullptr) {
+      channel->exporting->publish_state((phsign & (1 << i)) != 0);
     }
   }
 #endif
@@ -221,7 +254,43 @@ void ADE7880::poll_alert_levels_() {
   if (this->store_.reset_pending || (this->mask0_ | this->mask1_) == 0) {
     return;
   }
-  this->update_alert_levels_(this->read_u16_register16_(PHSTATUS), this->read_u16_register16_(PHSIGN));
+  this->update_alert_levels_(this->read_u16_register16_(PHSIGN));
+}
+
+// Runs once the chip has measured for a while after every initialization. It gives the event sensors a state
+// and settles phase loss from the measured voltage, which a restart (new gains, harmonics) may have changed.
+void ADE7880::init_alert_states_() {
+  if (this->store_.reset_pending) {
+    return;
+  }
+#ifdef USE_BINARY_SENSOR
+  // An event that arrived before this point has already set its sensor, so leave those alone
+  auto publish_initial_off = [](binary_sensor::BinarySensor *sens) {
+    if (sens != nullptr && !sens->has_state()) {
+      sens->publish_state(false);
+    }
+  };
+  for (uint8_t i = 0; i < 3; i++) {
+    auto *channel = this->phase_channel_(i);
+    if (channel == nullptr) {
+      continue;
+    }
+    publish_initial_off(channel->overvoltage);
+    publish_initial_off(channel->sag);
+    if (channel->phase_loss == nullptr || (this->lost_phases_ & (1 << i)) != 0) {
+      continue;
+    }
+    if (this->read_s24zp_register16_(VRMS_REGISTERS[i]) < PHASE_PRESENT_RMS) {
+      this->lost_phases_ |= 1 << i;
+      channel->phase_loss->publish_state(true);
+      this->set_interval(PHASE_LOSS_CHECK_ID, PHASE_LOSS_CHECK_MS, [this]() { this->check_phase_loss_(); });
+    } else {
+      channel->phase_loss->publish_state(false);
+    }
+  }
+  publish_initial_off(this->phase_sequence_error_);
+#endif
+  this->poll_alert_levels_();
 }
 
 // Level register value for a voltage. The sag and overvoltage comparators work on the peak of the signal
@@ -280,6 +349,8 @@ void ADE7880::set_gain(uint8_t index, uint8_t gain) {
     ESP_LOGW(TAG, "Gain %u is not 1, 2 or 4", gain);
     return;
   }
+  // Energy still in the chip was measured with the old gain, so add it before the scale changes
+  this->poll_energy_();
   // Gain 1, 2 or 4 is the register field value 0, 1 or 2
   this->set_gains(index == 0 ? gain >> 1 : this->pga_[0], index == 1 ? gain >> 1 : this->pga_[1],
                   index == 2 ? gain >> 1 : this->pga_[2]);
@@ -346,6 +417,8 @@ void ADE7880::apply_settings() {
     return;
   }
   this->settings_changed_ = false;
+  // The reset clears the energy registers, so keep what they hold
+  this->poll_energy_();
   // The chip is configured only after a reset, so restart it with the new values
   this->reset_device_();
 }
@@ -356,8 +429,8 @@ void ADE7880::add_energy_(PowerChannel *channel, const EnergyRegisters &regs) {
     // The ADE7880 has no separate forward/reverse active energy accumulators. The xWATTHR registers
     // accumulate signed energy since the last read (positive = imported/forward, negative = exported/
     // reverse), so split the value by sign into the forward and reverse running totals.
-    const float val = this->read_s32_register16_(regs.watthr) / this->energy_scale_;
-    if (val >= 0.0f) {
+    const double val = this->read_s32_register16_(regs.watthr) / static_cast<double>(this->energy_scale_);
+    if (val >= 0.0) {
       channel->forward_active_energy_total += val;
     } else {
       channel->reverse_active_energy_total -= val;
@@ -365,7 +438,7 @@ void ADE7880::add_energy_(PowerChannel *channel, const EnergyRegisters &regs) {
     if (total != nullptr) {
       total->active_energy_total += val;
       // Imports and exports of different phases are kept apart, so they do not cancel each other
-      if (val >= 0.0f) {
+      if (val >= 0.0) {
         total->forward_active_energy_total += val;
       } else {
         total->reverse_active_energy_total -= val;
@@ -375,14 +448,14 @@ void ADE7880::add_energy_(PowerChannel *channel, const EnergyRegisters &regs) {
 
   // Apparent and reactive energy registers are signed and reset when read, like the active energy ones
   if (channel->apparent_energy != nullptr || total != nullptr) {
-    const float val = this->read_s32_register16_(regs.vahr) / this->energy_scale_;
+    const double val = this->read_s32_register16_(regs.vahr) / static_cast<double>(this->energy_scale_);
     channel->apparent_energy_total += val;
     if (total != nullptr) {
       total->apparent_energy_total += val;
     }
   }
   if (channel->reactive_energy != nullptr || total != nullptr) {
-    const float val = this->read_s32_register16_(regs.varhr) / this->energy_scale_;
+    const double val = this->read_s32_register16_(regs.varhr) / static_cast<double>(this->energy_scale_);
     channel->reactive_energy_total += val;
     if (total != nullptr) {
       total->reactive_energy_total += val;
@@ -879,7 +952,7 @@ void ADE7880::init_device_() {
     this->write_u32_register16_(MASK1, this->mask1_);
   }
   // The levels are known once the DSP has run for a while
-  this->set_timeout(ALERT_LEVELS_ID, 1000, [this]() { this->poll_alert_levels_(); });
+  this->set_timeout(ALERT_LEVELS_ID, 1000, [this]() { this->init_alert_states_(); });
 }
 
 void ADE7880::reset_device_() {

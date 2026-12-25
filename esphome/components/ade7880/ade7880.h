@@ -30,6 +30,8 @@ struct NeutralChannel {
   int32_t current_gain_calibration{0};
 };
 
+// Energy totals are double: a float stops adding small steps once the total is large (a step is lost below 28 W
+// at 65 kWh and below 112 W at 262 kWh when added every 500 ms)
 struct PowerChannel {
   void set_current(sensor::Sensor *sens) { this->current = sens; }
   void set_voltage(sensor::Sensor *sens) { this->voltage = sens; }
@@ -75,10 +77,10 @@ struct PowerChannel {
   int32_t voltage_gain_calibration{0};
   int32_t power_gain_calibration{0};
   uint16_t phase_angle_calibration{0};
-  float forward_active_energy_total{0};
-  float reverse_active_energy_total{0};
-  float apparent_energy_total{0};
-  float reactive_energy_total{0};
+  double forward_active_energy_total{0};
+  double reverse_active_energy_total{0};
+  double apparent_energy_total{0};
+  double reactive_energy_total{0};
 };
 
 // Sums over the configured phases. The energy values are net: a phase that exports subtracts from the total.
@@ -98,11 +100,11 @@ struct TotalChannel {
   sensor::Sensor *reverse_active_energy{nullptr};
   sensor::Sensor *apparent_energy{nullptr};
   sensor::Sensor *reactive_energy{nullptr};
-  float active_energy_total{0};
-  float forward_active_energy_total{0};
-  float reverse_active_energy_total{0};
-  float apparent_energy_total{0};
-  float reactive_energy_total{0};
+  double active_energy_total{0};
+  double forward_active_energy_total{0};
+  double reverse_active_energy_total{0};
+  double apparent_energy_total{0};
+  double reactive_energy_total{0};
 };
 
 // What the phases added up to during one update (power only; energy is added up in the channels)
@@ -275,9 +277,14 @@ class ADE7880 final : public i2c::I2CDevice, public PollingComponent {
 
   void update_harmonics_();
   void handle_interrupts_();
-  void update_alert_levels_(uint16_t phstatus, uint16_t phsign);
+  void update_alert_levels_(uint16_t phsign);
   void poll_alert_levels_();
   void check_phase_loss_();
+  void init_alert_states_();
+  void release_sag_(uint8_t phase);
+  void release_overvoltage_(uint8_t phase);
+  PowerChannel *phase_channel_(uint8_t phase) const;
+  float read_phase_voltage_(uint8_t phase);
   uint32_t level_for_volts_(float volts) const;
 
   void reset_device_();
