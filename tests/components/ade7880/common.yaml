@@ -5,14 +5,31 @@ sensor:
     irq1_pin: ${irq1_pin}
     reset_pin: ${reset_pin}
     frequency: 60Hz
+    current_pga: 2
+    sag_voltage: 180V
+    sag_cycles: 4
+    overvoltage_threshold: 260V
+    phase_loss_timeout: 200ms
+    phase_sequence_error: Phase Sequence Error
+    energy_update_interval: 500ms
+    neutral_pga: 1
+    voltage_pga: 1
     phase_a:
       name: Channel A
+      sag: Sag
+      overvoltage: Overvoltage
+      exporting: Exporting
+      phase_loss: Phase Loss
       voltage: Voltage
       current: Current
       active_power: Active Power
       power_factor: Power Factor
       forward_active_energy: Forward Active Energy
       reverse_active_energy: Reverse Active Energy
+      frequency: Frequency
+      voltage_current_angle: Voltage Current Angle
+      apparent_energy: Apparent Energy
+      reactive_energy: Reactive Energy
       calibration:
         current_gain: 3116628
         voltage_gain: -757178
@@ -26,6 +43,10 @@ sensor:
       power_factor: Power Factor
       forward_active_energy: Forward Active Energy
       reverse_active_energy: Reverse Active Energy
+      frequency: Frequency
+      voltage_current_angle: Voltage Current Angle
+      apparent_energy: Apparent Energy
+      reactive_energy: Reactive Energy
       calibration:
         current_gain: 3133655
         voltage_gain: -755235
@@ -39,6 +60,10 @@ sensor:
       power_factor: Power Factor
       forward_active_energy: Forward Active Energy
       reverse_active_energy: Reverse Active Energy
+      frequency: Frequency
+      voltage_current_angle: Voltage Current Angle
+      apparent_energy: Apparent Energy
+      reactive_energy: Reactive Energy
       calibration:
         current_gain: 3111158
         voltage_gain: -743813
@@ -49,3 +74,41 @@ sensor:
       current: Current
       calibration:
         current_gain: 3189
+    harmonics:
+      phase: phase_a
+      fundamental_voltage: Fundamental Voltage
+      fundamental_current: Fundamental Current
+      fundamental_active_power: Fundamental Active Power
+      fundamental_reactive_power: Fundamental Reactive Power
+      fundamental_apparent_power: Fundamental Apparent Power
+      voltage_thd: Voltage THD
+      current_thd: Current THD
+      harmonics:
+        - order: 3
+          voltage_rms: Voltage 3rd Harmonic
+          current_rms: Current 3rd Harmonic
+          voltage_distortion: Voltage 3rd Harmonic Distortion
+          current_distortion: Current 3rd Harmonic Distortion
+        - order: 5
+          current_rms: Current 5th Harmonic
+
+    total:
+      active_power: Total Active Power
+      apparent_power: Total Apparent Power
+      active_energy: Total Active Energy
+      forward_active_energy: Total Forward Active Energy
+      reverse_active_energy: Total Reverse Active Energy
+      apparent_energy: Total Apparent Energy
+      reactive_energy: Total Reactive Energy
+
+interval:
+  - interval: 1h
+    then:
+      - ade7880.set_gains:
+          current_pga: 4
+          voltage_pga: 2
+      - ade7880.set_harmonics:
+          enabled: true
+          phase: phase_b
+          order_1: 5
+          order_2: 7
